@@ -62,6 +62,14 @@ if ! grep -q "surmise.wasm?v=$stamp" "$out/boot.js"; then
 	echo "build-web.sh: the wasm cache-bust did not match boot.js" >&2
 	exit 1
 fi
+# The preload to the same URL must carry the same query, or the browser starts
+# a second request and the preload is wasted.
+sed -i.bak "s|href=\"surmise.wasm\"|href=\"surmise.wasm?v=$stamp\"|" "$out/index.html"
+rm -f "$out/index.html.bak"
+if ! grep -q "href=\"surmise.wasm?v=$stamp\"" "$out/index.html"; then
+	echo "build-web.sh: the wasm preload did not match index.html" >&2
+	exit 1
+fi
 
 size=$(wc -c <"$out/surmise.wasm")
 printf 'built %s\n  wasm: %.1f MB raw\n' "$out" "$(echo "$size" | awk '{print $1/1048576}')"
