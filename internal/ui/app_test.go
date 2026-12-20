@@ -353,6 +353,29 @@ func TestAboutScreenFitsALongDataDirToTheWidth(t *testing.T) {
 	}
 }
 
+// The label gutter must be measured over the rows that survive shedding, not
+// over an optional row that was dropped before drawing.
+func TestAboutMeasuresLabelsOfShownRows(t *testing.T) {
+	withTheme(t, theme.Default())
+	a := aboutScreen{
+		rows: []aboutRow{
+			{label: "short", value: "one"},
+			{label: "much longer optional credit", value: "two", optional: true},
+		},
+		labelWidth: lipgloss.Width("much longer optional credit"),
+		// With the default panel padding bodyBudget(7) is 1: only the required
+		// row is shown.
+		height: 7,
+	}
+	got := sgr.ReplaceAllString(a.view(nil), "")
+	if !strings.Contains(got, "short  one") {
+		t.Errorf("shown row was padded to the dropped row's width:\n%q", got)
+	}
+	if strings.Contains(got, "much longer") {
+		t.Errorf("an optional row survived a one-row budget:\n%q", got)
+	}
+}
+
 // Selecting a mode must open a board of that word length.
 func TestStartGameFromMenu(t *testing.T) {
 	m := newModel(t)

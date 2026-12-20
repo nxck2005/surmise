@@ -282,16 +282,22 @@ func (m *listScreen) openDay(s store.Store, day daily.Day, zone *time.Location) 
 	m.apply()
 }
 
-// refresh re-reads the puzzles while holding the filter and the cursor where
-// the player left them, clamped to whatever is still there. reload resets
-// everything, which is right on entering the screen and wrong after deleting
-// a row.
-func (m *listScreen) refresh(s store.Store) {
-	cursor := m.cursor
-	m.all, m.err = s.List()
+// removed drops one row after a successful delete, holding the filter, cursor
+// and offset clamped to what is left. Re-reading the whole history to learn a
+// single id vanished was an All and a full decode of every remaining record
+// on a disk or localStorage block, and the shared history is invalidated
+// instead so the next screen that needs the real records reads them then.
+func (m *listScreen) removed(id string) {
+	kept := m.all[:0]
+	for _, s := range m.all {
+		if s.ID != id {
+			kept = append(kept, s)
+		}
+	}
+	m.all = kept
 	m.apply()
 	m.confirmDelete = false
-	m.cursor = min(max(cursor, 0), max(len(m.items)-1, 0))
+	m.cursor = min(max(m.cursor, 0), max(len(m.items)-1, 0))
 	m.clampOffset()
 }
 

@@ -3,6 +3,9 @@ package com.nxck.surmise
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings as SystemSettings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,9 +24,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -80,7 +87,7 @@ fun SurmiseApp(model: AppModel) {
     val context = LocalContext.current
     val name = model.themeName(isSystemInDarkTheme())
     val tiles = model.prefs.tiles
-    val bundled = name in setOf("night", "day") && tiles.isEmpty()
+    val bundled = (name == "night" || name == "day") && tiles.isEmpty()
     LaunchedEffect(name, tiles) { if (!bundled) model.loadTokens(name) }
     // Until a theme's tokens arrive, the bundled side it is closest to.
     val tokens = if (bundled) {
@@ -88,15 +95,25 @@ fun SurmiseApp(model: AppModel) {
     } else {
         model.themeTokens["$name/$tiles"] ?: BundledTokens.forAppearance(context, model.themes.firstOrNull { it.name == name }?.dark ?: true)
     }
-    val motion = Motion(enabled = model.settings.motion != "off" && systemAnimates(context), calm = model.settings.motion == "restrained")
+    val animates = rememberSystemAnimates(context)
+    val motion = Motion(enabled = model.settings.motion != "off" && animates, calm = model.settings.motion == "restrained")
     val view = LocalView.current
+    val dark = tokens.dark
+    // Changing the window's bar icons is a platform call; SideEffect runs after
+    // every successful composition, so remember what was last applied rather
+    // than asking the insets controller again whenever an unrelated pixel moves.
+    // The sentinel belongs to this view and stores the dark value applied to it:
+    // a new Activity/window gets its own, and a null window is not recorded, so
+    // the next composition tries again.
+    val appliedDark = remember(view) { arrayOfNulls<Boolean>(1) }
     SideEffect {
-        (view.context as? Activity)?.window?.let { w ->
-            WindowCompat.getInsetsController(w, view).apply {
-                isAppearanceLightStatusBars = !tokens.dark
-                isAppearanceLightNavigationBars = !tokens.dark
-            }
+        if (appliedDark[0] == dark) return@SideEffect
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
         }
+        appliedDark[0] = dark
     }
 
     SurmiseTheme(tokens = tokens, motion = motion, haptics = model.prefs.haptics) {
@@ -215,51 +232,79 @@ private fun Room(model: AppModel) {
 private fun Tabs(model: AppModel) {
     val tokens = SurmiseTheme.tokens
     val glass = rememberGlassState()
-    val items = listOf(
-        TabItem(stringResource(R.string.tab_play), SurmiseIcons.Play),
-        TabItem(stringResource(R.string.tab_friends), SurmiseIcons.Rooms),
-        TabItem(stringResource(R.string.tab_you), SurmiseIcons.You),
-    )
+    val playLabel = stringResource(R.string.tab_play)
+    val friendsLabel = stringResource(R.string.tab_friends)
+    val youLabel = stringResource(R.string.tab_you)
+    // The labels change only with the locale; rebuilding the list on every
+    // root recomposition handed TabBar a new list and new TabItem instances
+    // for the same three tabs.
+    val items = remember(playLabel, friendsLabel, youLabel) {
+        listOf(
+            TabItem(playLabel, SurmiseIcons.Play),
+            TabItem(friendsLabel, SurmiseIcons.Rooms),
+            TabItem(youLabel, SurmiseIcons.You),
+        )
+    }
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(tokens.canvas)) {
         Box(Modifier.fillMaxSize().glassSource(glass)) {
             when (model.tab) {
-                Tab.Play -> HomeScreen(
-                    state = homeState(
-                        name = model.settings.displayName,
-                        daily = model.daily,
-                        history = model.history,
-                        playedToday = if (model.online.consent) model.online.menuCount else 0,
-                        note = model.homeNote,
-                        rooms = model.online.rooms && model.online.consent,
-                        running = model.rooms.room.takeIf { it.active && it.probe }?.code.orEmpty(),
-                        dailyCounts = if (model.online.consent) model.dailyCounts else emptyMap(),
-                    ),
-                    actions = HomeActions(
-                        onDaily = model::openDaily,
-                        onPlay = model::playLength,
-                        onNew = model::newWord,
-                        onSprint = model::showSprint,
-                        onHowTo = { model.show(Route.HowTo) },
-                        onShare = { share(context, it) },
-                        onRoom = model::showRoom,
-                    ),
-                )
-                Tab.Friends -> FriendsScreen(
-                    state = FriendsState(
+                Tab.Play -> {
+                    // Home's date is part of its state; a recomposition after
+                    // midnight must not keep yesterday's line.
+                    val today = java.time.LocalDate.now()
+                    val playedToday = if (model.online.consent) model.online.menuCount else 0
+                    val rooms = model.online.rooms && model.online.consent
+                    val running = model.rooms.room.takeIf { it.active && it.probe }?.code.orEmpty()
+                    val dailyCounts = remember(model.online, model.daily) {
+                        if (model.online.consent) model.dailyCounts else emptyMap()
+                    }
+                    val state = remember(
+                        model.settings.displayName, model.daily, model.history, playedToday,
+                        model.homeNote, rooms, running, dailyCounts, today,
+                    ) {
+                        homeState(
+                            name = model.settings.displayName,
+                            daily = model.daily,
+                            history = model.history,
+                            playedToday = playedToday,
+                            note = model.homeNote,
+                            rooms = rooms,
+                            running = running,
+                            dailyCounts = dailyCounts,
+                        )
+                    }
+                    val actions = remember(model, context) {
+                        HomeActions(
+                            onDaily = model::openDaily,
+                            onPlay = model::playLength,
+                            onNew = model::newWord,
+                            onSprint = model::showSprint,
+                            onHowTo = { model.show(Route.HowTo) },
+                            onShare = { share(context, it) },
+                            onRoom = model::showRoom,
+                        )
+                    }
+                    HomeScreen(state = state, actions = actions)
+                }
+                Tab.Friends -> {
+                    val state = FriendsState(
                         rooms = model.roomsOn,
                         entries = model.rooms.list,
                         note = model.friendsNote ?: model.rooms.error.takeIf { model.friendsSheet == null },
                         offline = model.friendsOffline,
-                    ),
-                    actions = FriendsActions(
-                        onCode = model::openCode,
-                        onSheet = model::showFriendsSheet,
-                        onCustom = model::showCustom,
-                        onOnline = model::showSettings,
-                        onRoom = model::joinRoom,
-                    ),
-                )
+                    )
+                    val actions = remember(model, context) {
+                        FriendsActions(
+                            onCode = model::openCode,
+                            onSheet = model::showFriendsSheet,
+                            onCustom = model::showCustom,
+                            onOnline = model::showSettings,
+                            onRoom = model::joinRoom,
+                        )
+                    }
+                    FriendsScreen(state = state, actions = actions)
+                }
                 Tab.You -> YouScreen(
                     profile = model.profile,
                     history = model.youHistory,
@@ -325,18 +370,9 @@ private fun Settings(model: AppModel) {
         }
     }
     val prefs = model.prefs
-    SettingsScreen(
-        onBack = model::back,
-        state = SettingsState(
-            settings = model.settings,
-            theme = prefs.theme,
-            appearance = prefs.appearance,
-            tiles = prefs.tiles,
-            haptics = prefs.haptics,
-            themes = model.themes,
-            backupNote = model.backupNote,
-        ),
-        actions = SettingsActions(
+    val onBack = remember(model) { model::back }
+    val actions = remember(model, prefs, save, open) {
+        SettingsActions(
             onName = { model.update(SettingsPatch(displayName = it)) },
             onLength = { model.update(SettingsPatch(length = it)) },
             onRemember = { model.update(SettingsPatch(rememberLast = it)) },
@@ -350,13 +386,54 @@ private fun Settings(model: AppModel) {
             onRestore = { open.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
             onHowTo = { model.show(Route.HowTo) },
             onAbout = { model.show(Route.About) },
+        )
+    }
+    SettingsScreen(
+        onBack = onBack,
+        state = SettingsState(
+            settings = model.settings,
+            theme = prefs.theme,
+            appearance = prefs.appearance,
+            tiles = prefs.tiles,
+            haptics = prefs.haptics,
+            themes = model.themes,
+            backupNote = model.backupNote,
         ),
+        actions = actions,
     )
 }
 
 /** Whether the system's animator scale lets anything move ("remove animations" sets it to 0). */
 private fun systemAnimates(context: Context): Boolean =
     SystemSettings.Global.getFloat(context.contentResolver, SystemSettings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+
+/**
+ * [systemAnimates] as composition state. The value was read through the
+ * content resolver on every recomposition of the app root, which is every
+ * state change; the observer re-reads it when the developer setting moves.
+ */
+@Composable
+private fun rememberSystemAnimates(context: Context): Boolean {
+    var animates by remember(context) { mutableStateOf(systemAnimates(context)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                animates = systemAnimates(context)
+            }
+        }
+        resolver.registerContentObserver(
+            SystemSettings.Global.getUriFor(SystemSettings.Global.ANIMATOR_DURATION_SCALE),
+            false,
+            observer,
+        )
+        // Re-read after registering: a change between the first read and the
+        // registration would otherwise be lost until the setting moves again.
+        animates = systemAnimates(context)
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return animates
+}
 
 /** Hands a share text to the system's share sheet. */
 fun share(context: Context, text: String) {

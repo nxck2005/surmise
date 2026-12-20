@@ -1,6 +1,6 @@
 module github.com/nxck2005/surmise/mobile
 
-go 1.26.11
+go 1.26.12
 
 require github.com/nxck2005/surmise v0.0.0
 

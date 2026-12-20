@@ -2,7 +2,7 @@ package daily
 
 import (
 	"crypto/sha256"
-	"fmt"
+	"strconv"
 
 	"github.com/nxck2005/surmise/internal/game"
 )
@@ -30,6 +30,18 @@ const idVersion = "daily-id-v1"
 // The result is UUID-shaped like every other id, using version 8 — the
 // "custom" version — since that is honestly what a derived id is.
 func ID(d Day, length int) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%d", idVersion, d, length))
-	return game.FormatID([16]byte(sum[:16]), 8)
+	// Built in a stack buffer rather than with fmt.Appendf: ParseDay/ID run
+	// through ValidateGame on every daily record decode and on every daily
+	// screen refresh, and fmt's reflection and the date's Format allocation
+	// were most of the cost of a 16-byte derivation.
+	var msg [64]byte
+	b := append(msg[:0], idVersion...)
+	b = append(b, '|')
+	b = appendDay(b, d)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(length), 10)
+	sum := sha256.Sum256(b)
+	var id [16]byte
+	copy(id[:], sum[:16])
+	return game.FormatID(id, 8)
 }

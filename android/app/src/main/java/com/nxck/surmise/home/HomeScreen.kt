@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -54,6 +55,7 @@ import com.nxck.surmise.refusalText
 import kotlinx.coroutines.delay
 
 /** Everything the play tab shows, read from the engine by the app model. */
+@Immutable
 data class HomeState(
     val date: String,
     val name: String,
@@ -72,6 +74,7 @@ data class HomeState(
 )
 
 /** What the play tab's taps do. */
+@Immutable
 data class HomeActions(
     val onDaily: (length: Int) -> Unit,
     /** Resumes the length's board in play, or starts one. */
@@ -359,9 +362,18 @@ fun homeState(
         date = homeDate(),
         name = name,
         daily = daily,
-        inPlay = (4..6).mapNotNull { n ->
-            history.firstOrNull { it.kind == "random" && it.length == n && it.status == "in_progress" }?.let { n to it }
-        }.toMap(),
+        // One pass for the three cards rather than a fresh scan per length:
+        // the engine's list is newest first, so the first random in play of
+        // each length is the one the card resumes.
+        inPlay = buildMap(3) {
+            for (item in history) {
+                val length = item.length
+                if (item.kind != "random" || item.status != "in_progress" || length < 4 || length > 6) continue
+                if (length in this) continue
+                put(length, item)
+                if (size == 3) break
+            }
+        },
         playedToday = playedToday,
         note = note,
         rooms = rooms,

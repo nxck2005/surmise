@@ -3,6 +3,7 @@ package com.nxck.surmise.design
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -66,10 +67,11 @@ object SurmiseIcons {
 /** An icon tinted with a token. [size] is the box; the icon keeps its aspect. */
 @Composable
 fun Icon(icon: ImageVector, color: Color, modifier: Modifier = Modifier, size: Dp = 20.dp, description: String? = null) {
+    val tint = remember(color) { ColorFilter.tint(color) }
     Image(
         painter = rememberVectorPainter(icon),
         contentDescription = description,
         modifier = modifier.size(size),
-        colorFilter = ColorFilter.tint(color),
+        colorFilter = tint,
     )
 }

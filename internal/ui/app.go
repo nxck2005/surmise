@@ -162,6 +162,10 @@ type Model struct {
 	histWrites uint64
 	histOK     bool
 
+	// taken is the code set already on disk, cached by store writes; see
+	// codeCache. Every board the app starts shares it.
+	taken codeCache
+
 	// themes is every theme available this run; themeName is the committed
 	// choice, which the picker restores when a preview is abandoned.
 	themeLib  *theme.Library
@@ -305,6 +309,13 @@ type Model struct {
 	// startup, and changed by the appearance page. Each board opened gets a copy.
 	outlines bool
 
+	// network is the player's consent to use the network, resolved from the
+	// startup settings snapshot and kept in step by saveSettings. consent() is
+	// asked from the one-second menu clock, every menu raise and every daily
+	// check; reading settings.json (or crossing into localStorage) each time
+	// was a blocking decode on paths that run even when the network is off.
+	network bool
+
 	// pendingResult holds the debrief back while the guess that finished the
 	// puzzle is still revealing. The puzzle is already banked and saved by then;
 	// this only defers which screen is showing. Any input gives up the wait.
@@ -434,6 +445,7 @@ func New(s store.Store, lib *theme.Library, opts Options) *Model {
 	// The snapshot is startup's only: settingsOf keeps reading the store for
 	// the rest of the session, because a preference can change under it.
 	saved := m.settingsOf()
+	m.network = saved.Network
 	m.applyStartupTheme(opts.Theme, saved)
 	m.applyStartupLength(opts.Length, saved)
 	m.applyStartupDay(opts.Day)
@@ -451,7 +463,7 @@ func New(s store.Store, lib *theme.Library, opts Options) *Model {
 			m.openChallenge(c)
 		}
 	} else {
-		g, err := newPuzzle(s, m.length)
+		g, err := newPuzzleCached(s, &m.taken, m.length)
 		if err != nil {
 			m.err = err
 			m.openMenu()
@@ -479,6 +491,7 @@ func (m *Model) openGame(g *game.Game, saved bool) {
 	m.game.anim = &m.anim
 	m.game.playtime = m.bankPlaytime
 	m.game.outlines = m.outlines
+	m.game.taken = &m.taken
 	m.game.resize(m.width, m.height)
 	m.screen = screenGame
 }
@@ -648,7 +661,7 @@ func (m *Model) updateSprint(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // here, not from the first keystroke: unlike a puzzle's own timer, the run is
 // short enough that staring at board one is time bought for nothing else.
 func (m *Model) startSprint() tea.Cmd {
-	g, err := newPuzzle(m.store, m.sprints.length)
+	g, err := newPuzzleCached(m.store, &m.taken, m.sprints.length)
 	if err != nil {
 		m.err = err
 		return nil
@@ -688,7 +701,7 @@ func (m *Model) dealNext() {
 		m.endSprint()
 		return
 	}
-	g, err := newPuzzle(m.store, m.sprint.length)
+	g, err := newPuzzleCached(m.store, &m.taken, m.sprint.length)
 	if err != nil {
 		// A run that cannot deal is over; say why where errors are said.
 		m.err = err
@@ -936,6 +949,14 @@ func (m *Model) dismissSplash() tea.Cmd {
 		return nil
 	}
 	m.screen = m.splash.next
+	// The sweep belongs to the splash. Left running it keeps a 25 fps chain
+	// alive for the rest of its ~1.1s behind the board, composing and
+	// discarding frames nobody can see. Clearing it here stops the chain on its
+	// next message; m.anim.live stays true until that already-armed tick lands,
+	// so a new effect cannot start a second chain beside it.
+	if m.anim.board.kind == animSplash {
+		m.anim.clear()
+	}
 	return nil
 }
 
@@ -984,6 +1005,7 @@ func (m *Model) settingsOf() store.Settings {
 // Callers read-modify-write through settingsOf so one field never clobbers
 // another.
 func (m *Model) saveSettings(s store.Settings) {
+	m.network = s.Network
 	ss, ok := m.store.(settingsStore)
 	if !ok {
 		return
@@ -1206,6 +1228,43 @@ func (m *Model) animCmd() tea.Cmd {
 	return animFrame()
 }
 
+// tickChangesFrame reports whether the one-second clock can change what the
+// current screen draws: a running board clock, a sprint or room countdown, or
+// a transient board message that is still showing or has just expired. When it
+// returns false the tick still runs (it expires the sprint, asks for the day's
+// count and kicks the renderer), but the frame is reused rather than rebuilt.
+//
+// Clearing an expired message here is deliberate: the game screen never clears
+// it on a timer of its own, so this tick is the one that stops drawing it, and
+// it reports a change so the frame that removes it is composed once.
+func (m *Model) tickChangesFrame(now time.Time) bool {
+	switch m.screen {
+	case screenGame:
+		if m.game == nil {
+			return false
+		}
+		// A room board's round clock and the sprint's countdown both tick.
+		if m.game.room != nil || (m.sprint != nil && m.sprint.running()) {
+			return true
+		}
+		if msg := m.game.message; msg != "" {
+			if now.Before(m.game.msgUntil) {
+				return true
+			}
+			m.game.message = ""
+			m.game.msgUntil = time.Time{}
+			return true
+		}
+		// The header's elapsed clock runs from the first letter typed.
+		return !m.game.sessionStart.IsZero() && !m.game.g.Status.Done()
+	case screenRoom:
+		// A live room shows a countdown; an any-time room's day count can turn
+		// over at a day boundary. It is not an idle screen, so leave it alone.
+		return true
+	}
+	return false
+}
+
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -1218,10 +1277,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// paths, so the summary appears even while nothing is being typed.
 		if m.sprintExpired() {
 			m.endSprint()
+		} else if !m.tickChangesFrame(timeNow()) {
+			// Nothing on this screen is a clock or an expiring message, so the
+			// tick changes no byte the frame is made of. Ask View for the frame
+			// already composed instead of rebuilding a menu, profile, list or
+			// calendar once a second for nothing.
+			m.reuse = true
 		}
-		// Redraw so the clock advances and expired messages disappear. The
-		// menu's daily count rides the same clock: it asks only when the menu
-		// is up and its last answer has gone stale.
+		// The menu's daily count rides the same clock: it asks only when the
+		// menu is up and its last answer has gone stale.
 		return m, tea.Batch(tick(), m.menuCountCmd())
 
 	case animMsg:
@@ -2307,7 +2371,7 @@ func (m *Model) updateMenu(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *Model) applyChoice(c choice) tea.Cmd {
 	switch c.kind {
 	case choiceNewGame:
-		g, err := newPuzzle(m.store, c.length)
+		g, err := newPuzzleCached(m.store, &m.taken, c.length)
 		if err != nil {
 			m.err = err
 			return nil
@@ -2636,11 +2700,7 @@ func (m *Model) openDaily(length int) tea.Cmd {
 // "does this id exist", and an id-only read answers it without decoding the
 // player's history.
 func dailySpent(s store.Store, id string) (bool, error) {
-	ids, err := s.IDs()
-	if err != nil {
-		return false, err
-	}
-	return store.HasID(ids, id), nil
+	return store.RecordExists(s, id)
 }
 
 func (m *Model) updateList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -2956,7 +3016,14 @@ func (m *Model) deleteSelected() tea.Cmd {
 		m.err = err
 		return nil
 	}
-	m.list.refresh(m.store)
+	m.list.removed(summary.ID)
+	// The shared history still holds the deleted puzzle (and the tombstone the
+	// store keeps for a finished one); make the next reader reload it rather
+	// than make this delete pay for a decode nothing on screen needs.
+	m.histOK = false
+	// A deleted puzzle's code stays reserved (a finished one keeps its
+	// tombstone on disk), so the code cache only has to move its write mark.
+	m.taken.wrote(m.store)
 	return nil
 }
 
@@ -3130,8 +3197,9 @@ func (m *Model) framePanel(h *hitMap) (panel string, width, height int) {
 		panel = renderPanelLines(title, status, corner, lines, contentWidth)
 	}
 	// drawPanel's rule and every content line are contentWidth+2*padX cells
-	// between the two side glyphs, and the two rules add a border row each.
-	return panel, contentWidth + 2 + 2*st.metric.PanelPadX, len(lines) + 2
+	// between the two side glyphs; the panel's vertical padding adds a row
+	// above and below the content and the two rules add a border row each.
+	return panel, contentWidth + 2 + 2*st.metric.PanelPadX, len(lines) + 2*st.metric.PanelPadY + 2
 }
 
 // placeCentreKnown centres a block whose size the caller already knows in a

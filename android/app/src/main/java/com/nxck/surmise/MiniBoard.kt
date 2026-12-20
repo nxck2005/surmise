@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -46,6 +47,11 @@ fun markFill(tokens: SurmiseTokens, mark: String?): Color? = when (mark) {
 /**
  * A board drawn as marks only, no letters: the daily card's three boards and
  * a history row. [marks] is one list per guess; rows past them are outlines.
+ *
+ * The cells stay composables on purpose: Modifier.border draws its ring as a
+ * clipped doubled stroke, and a Canvas version of the same shape changed the
+ * antialiasing on every ring. These boards are static and few, so the nodes
+ * are not the hot path.
  */
 @Composable
 fun MiniBoard(
@@ -57,17 +63,21 @@ fun MiniBoard(
     gap: Dp = 2.dp,
 ) {
     val tokens = SurmiseTheme.tokens
-    val shape = SquircleShape(Radii.miniTile)
+    val shape = remember { SquircleShape(Radii.miniTile) }
+    // One modifier chain for every filled cell and one for every empty cell:
+    // they are immutable values, and a 6×6 board used to build 49 of them.
+    val filled = Modifier.size(cell).clip(shape)
+    val empty = filled.border(1.dp, tokens.tileEmpty, shape)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
+        if (length <= 0 || rows <= 0) return@Column
         for (r in 0 until rows) {
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 for (c in 0 until length) {
                     val fill = markFill(tokens, marks.getOrNull(r)?.getOrNull(c))
-                    val m = Modifier.size(cell).clip(shape)
                     if (fill != null) {
-                        Box(m.background(fill))
+                        Box(filled.background(fill))
                     } else {
-                        Box(m.border(1.dp, tokens.tileEmpty, shape))
+                        Box(empty)
                     }
                 }
             }

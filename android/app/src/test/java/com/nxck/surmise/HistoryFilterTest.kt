@@ -2,6 +2,7 @@ package com.nxck.surmise
 
 import com.nxck.surmise.history.HistoryFilter
 import com.nxck.surmise.history.shortDate
+import com.nxck.surmise.core.gen.HistoryItem
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -38,6 +39,27 @@ class HistoryFilterTest {
             groups.map { it.first.toString() },
         )
         assertEquals(listOf("r-5-1", "d-4"), groups[0].second.map { it.id })
+    }
+
+    @Test
+    fun aMalformedDayFallsBackPerRow() {
+        val a = historyItems[0].copy(id = "a", day = "not-a-day", updatedAt = "2026-11-01T12:00:00Z")
+        val b = historyItems[1].copy(id = "b", day = "not-a-day", updatedAt = "2026-10-30T12:00:00Z")
+        val groups = com.nxck.surmise.history.groupByDay(listOf(a, b))
+        val expected = listOf("2026-11-01T12:00:00Z", "2026-10-30T12:00:00Z").map {
+            java.time.OffsetDateTime.parse(it).atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDate()
+        }
+        assertEquals(expected, groups.map { it.first })
+        assertEquals(listOf(listOf("a"), listOf("b")), groups.map { it.second.map(HistoryItem::id) })
+    }
+
+    @Test
+    fun anEmptyDayUsesEachRowsOwnTime() {
+        val a = historyItems[0].copy(id = "a", day = "", updatedAt = "2026-11-01T12:00:00Z")
+        val b = historyItems[1].copy(id = "b", day = "", updatedAt = "2026-10-30T12:00:00Z")
+        val groups = com.nxck.surmise.history.groupByDay(listOf(a, b))
+        assertEquals(2, groups.size)
+        assertEquals(listOf(listOf("a"), listOf("b")), groups.map { it.second.map(HistoryItem::id) })
     }
 
     @Test

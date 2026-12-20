@@ -53,6 +53,12 @@ type App struct {
 	histWrites uint64
 	histOK     bool
 
+	// settings is the saved choices, read once and kept in step by the two
+	// writers below. App is single-threaded (see the type comment), so no
+	// lock is needed; the disk is still the source a new process reads.
+	settings   store.Settings
+	settingsOK bool
+
 	// daily is where a day's seed comes from. daily.Local outside the tests.
 	daily daily.Source
 
@@ -83,8 +89,13 @@ func (a *App) Store() store.Store { return a.store }
 // Settings returns the saved choices, or the zero value for a store that keeps
 // none. Every zero field means "nothing chosen".
 func (a *App) Settings() store.Settings {
+	if a.settingsOK {
+		return a.settings
+	}
 	if ss, ok := a.store.(settingsStore); ok {
-		return ss.Settings()
+		a.settings = ss.Settings()
+		a.settingsOK = true
+		return a.settings
 	}
 	return store.Settings{}
 }
@@ -101,9 +112,29 @@ func (a *App) UpdateSettings(change func(*store.Settings)) error {
 	if !ok {
 		return nil
 	}
-	s := ss.Settings()
+	s := a.Settings()
 	change(&s)
-	return ss.SaveSettings(s)
+	if err := ss.SaveSettings(s); err != nil {
+		return err
+	}
+	a.settings = ss.Settings()
+	a.settingsOK = true
+	return nil
+}
+
+// SaveSettings writes the whole settings blob and refreshes the cached copy.
+// The engine's backup import is the one caller that bypasses UpdateSettings.
+func (a *App) SaveSettings(v store.Settings) error {
+	ss, ok := a.store.(settingsStore)
+	if !ok {
+		return nil
+	}
+	if err := ss.SaveSettings(v); err != nil {
+		return err
+	}
+	a.settings = ss.Settings()
+	a.settingsOK = true
+	return nil
 }
 
 // bankPlaytime adds a played session to the lifetime counter, the only thing
@@ -117,9 +148,12 @@ func (a *App) bankPlaytime(d time.Duration) {
 	if !ok {
 		return
 	}
-	s := ss.Settings()
+	s := a.Settings()
 	s.PlaytimeMS += d.Milliseconds()
-	_ = ss.SaveSettings(s)
+	if err := ss.SaveSettings(s); err == nil {
+		a.settings = ss.Settings()
+		a.settingsOK = true
+	}
 }
 
 // History is every saved puzzle, as All returns it, read again only when the

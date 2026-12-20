@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -95,7 +96,11 @@ fun AboutScreen(info: Info?, onBack: () -> Unit) {
             Modifier.padding(start = 20.dp, top = 12.dp).pressable(onClick = { open = !open }),
         )
         if (open) {
-            val text = runCatching { context.assets.open("licenses/geist-OFL.txt").bufferedReader().use { it.readText() } }.getOrDefault("")
+            // The asset is fixed; reading it inside the composition re-read
+            // the file on every frame the open page recomposed.
+            val text = remember {
+                runCatching { context.assets.open("licenses/geist-OFL.txt").bufferedReader().use { it.readText() } }.getOrDefault("")
+            }
             SurmiseText(text, type.code, tokens.inkMuted, Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
         }
     }

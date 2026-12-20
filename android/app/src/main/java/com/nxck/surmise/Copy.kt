@@ -3,8 +3,6 @@ package com.nxck.surmise
 import android.content.Context
 import com.nxck.surmise.core.gen.BoardView
 import com.nxck.surmise.core.gen.CoreException
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 // The words the engine leaves to the front end. Go answers with codes; each
@@ -55,7 +53,10 @@ fun noteText(context: Context, code: String): String? = when (code) {
 }
 
 /** A refusal the player can fix by typing: it shakes the row. */
-fun isRowRefusal(e: Throwable): Boolean = (e as? CoreException)?.code in setOf("too_short", "not_a_word")
+fun isRowRefusal(e: Throwable): Boolean = when ((e as? CoreException)?.code) {
+    "too_short", "not_a_word" -> true
+    else -> false
+}
 
 /** What a board is, for its top bar: "5 letters", "daily, 5 letters". */
 fun boardTitle(context: Context, b: BoardView): String = when (b.kind) {
@@ -74,12 +75,34 @@ fun clockText(ms: Long): String {
     val h = s / 3600
     val m = (s / 60) % 60
     val sec = s % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+    // String.format builds a Formatter (and parses its pattern) per call; the
+    // board's clock ticks once a second. The digits still follow the default
+    // locale's own zero digit, as %d did (Arabic-Indic, Devanagari, ...).
+    val zero = zeroDigit(Locale.getDefault())
+    val out = StringBuilder(if (h > 0) 8 else 5)
+    if (h > 0) {
+        appendLocalized(out, h, 1, zero)
+        out.append(':')
+        appendLocalized(out, m, 2, zero)
+    } else {
+        appendLocalized(out, m, 1, zero)
+    }
+    out.append(':')
+    appendLocalized(out, sec, 2, zero)
+    return out.toString()
 }
 
-/** Today's date as home's top line: "sunday, november 1". */
-fun homeDate(day: LocalDate = LocalDate.now()): String =
-    day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.getDefault())).lowercase(Locale.getDefault())
+private val zeroDigits = java.util.concurrent.ConcurrentHashMap<Locale, Char>()
+
+private fun zeroDigit(locale: Locale): Char =
+    zeroDigits.computeIfAbsent(locale) { java.text.DecimalFormatSymbols.getInstance(it).zeroDigit }
+
+/** Appends [n] in the locale's digits, left-padded with its zero to [width]. */
+private fun appendLocalized(out: StringBuilder, n: Long, width: Int, zero: Char) {
+    val digits = n.toString()
+    repeat((width - digits.length).coerceAtLeast(0)) { out.append(zero) }
+    for (c in digits) out.append((zero.code + (c - '0')).toChar())
+}
 
 /** A count with grouping, as "1,284". */
 fun countText(n: Int): String = "%,d".format(n)

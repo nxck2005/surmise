@@ -579,11 +579,14 @@ func panelWidth(content, room int) int {
 // the block's widest, which is what JoinVertical does and why callers use that
 // for blocks.
 func centreLine(s string, width int) string {
-	w := lipgloss.Width(s)
-	gap := width - w
-	if gap <= 0 {
-		return s
+	if strings.ContainsAny(s, "\n\r\t") {
+		return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(s)
 	}
+	w := lipgloss.Width(s)
+	if w > width {
+		return lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(s)
+	}
+	gap := width - w
 	left := gap / 2
 	return strings.Repeat(" ", left) + s + strings.Repeat(" ", gap-left)
 }

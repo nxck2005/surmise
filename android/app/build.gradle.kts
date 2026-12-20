@@ -65,6 +65,13 @@ android {
     }
 }
 
+composeCompiler {
+    // The generated engine types are immutable data holders; the compiler
+    // cannot see through their List/Map fields to say so. This file marks the
+    // package stable so a screen can skip when its engine state is unchanged.
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 roborazzi {
     // Baselines are committed, so a screenshot test compares against the
     // recorded frame rather than recording a new one on every machine.

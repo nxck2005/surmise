@@ -102,6 +102,37 @@ func TestListsLoad(t *testing.T) {
 	}
 }
 
+// The two halves of a length's vocabulary load independently: drawing an
+// answer must not index the guess set, and checking a guess must not load the
+// answers.
+func TestListsLoadAnswersAndGuessesIndependently(t *testing.T) {
+	l := &lists{length: 5}
+	if l.answers != nil || l.guesses != nil {
+		t.Fatal("a fresh length already has lists loaded")
+	}
+	answers, err := l.loadAnswers()
+	if err != nil || len(answers) == 0 {
+		t.Fatalf("loadAnswers: %d answers, %v", len(answers), err)
+	}
+	if l.guesses != nil {
+		t.Error("loading answers also loaded the guess set")
+	}
+	guesses, err := l.loadGuesses()
+	if err != nil || len(guesses) == 0 {
+		t.Fatalf("loadGuesses: %d guesses, %v", len(guesses), err)
+	}
+	if len(l.answers) != len(answers) || l.answers[0] != answers[0] {
+		t.Error("loading guesses replaced the answer list")
+	}
+	again, err := l.loadAnswers()
+	if err != nil || len(again) != len(answers) || again[0] != answers[0] {
+		t.Errorf("loadAnswers changed on the second call: %v", err)
+	}
+	if _, ok := guesses[Normalize("about")]; !ok {
+		t.Error("the 5-letter guess set does not contain about")
+	}
+}
+
 // TestEveryAnswerIsGuessable checks the invariant the whole game depends on:
 // a puzzle can never have an answer the player is not allowed to type.
 func TestEveryAnswerIsGuessable(t *testing.T) {

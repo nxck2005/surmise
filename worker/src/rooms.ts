@@ -80,34 +80,34 @@ export async function resultsRoute(request: Request, env: Env, code: string): Pr
   if (!KEY_PATTERN.test(key)) return error(401, "unauthorized");
 
   const now = Date.now();
-  // The endpoint serves any-time rooms only: a live room has nothing in D1,
-  // so this select is its refusal too.
-  const room = await env.DB
-    .prepare("SELECT answer FROM async_rooms WHERE code = ?1 AND expires_at > ?2")
-    .bind(code, now)
-    .all<{ answer: string }>();
-  if (room.results.length === 0) return error(404, "not_found");
-
-  // The reader must be a finished seat of that room.
-  const own = await env.DB
-    .prepare("SELECT seat FROM async_results WHERE code = ?1 AND key_hash = ?2")
-    .bind(code, await sha256hex(key))
-    .all<{ seat: number }>();
-  if (own.results.length === 0) return error(403, "forbidden");
-
+  const keyHash = await sha256hex(key);
+  // One query does all three jobs the route used to give three round trips:
+  // the room must exist and be unexpired, the reader must own a finished seat
+  // (mine = 1), and the ranking comes back in the same rows. A LEFT JOIN keeps
+  // a room with no finished seats distinguishable from a missing room.
   const rows = await env.DB
-    .prepare("SELECT seat, name, solved, guesses, elapsed_ms, rows FROM async_results WHERE code = ?1")
-    .bind(code)
-    .all<{ seat: number; name: string; solved: number; guesses: number; elapsed_ms: number; rows: string }>();
-  const entries: RankEntry[] = rows.results.map((r) => ({
-    seat: r.seat,
-    name: r.name,
-    solved: r.solved === 1,
-    guesses: r.guesses,
-    elapsedMs: r.elapsed_ms,
-    rows: JSON.parse(r.rows) as number[][],
-  }));
-  return json(200, { word: room.results[0].answer, ranking: rank(entries) });
+    .prepare(
+      "SELECT a.answer, r.seat, r.name, r.solved, r.guesses, r.elapsed_ms, r.rows, " +
+        "(r.key_hash = ?3) AS mine " +
+        "FROM async_rooms a LEFT JOIN async_results r ON r.code = a.code " +
+        "WHERE a.code = ?1 AND a.expires_at > ?2",
+    )
+    .bind(code, now, keyHash)
+    .all<{ answer: string; seat: number | null; name: string | null; solved: number | null; guesses: number | null; elapsed_ms: number | null; rows: string | null; mine: number | null }>();
+  if (rows.results.length === 0) return error(404, "not_found");
+  if (!rows.results.some((r) => r.mine === 1)) return error(403, "forbidden");
+
+  const entries: RankEntry[] = rows.results
+    .filter((r) => r.seat !== null)
+    .map((r) => ({
+      seat: r.seat as number,
+      name: r.name as string,
+      solved: r.solved === 1,
+      guesses: r.guesses as number,
+      elapsedMs: r.elapsed_ms as number,
+      rows: JSON.parse(r.rows as string) as number[][],
+    }));
+  return json(200, { word: rows.results[0].answer, ranking: rank(entries) });
 }
 
 async function cancelBody(res: Response): Promise<void> {

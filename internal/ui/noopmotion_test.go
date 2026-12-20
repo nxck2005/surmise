@@ -13,6 +13,7 @@ package ui
 // checks both the reuse request and what is actually on screen.
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -318,5 +319,48 @@ func TestTicksAndAnimationsStillRepaintThroughAReuse(t *testing.T) {
 	m.View()
 	if m.hits == clockHits {
 		t.Error("the clock tick served the reused frame")
+	}
+}
+
+// A screen with no running clock and no expiring message has nothing a tick
+// can change, so the tick asks View for the frame already composed.
+func TestIdleTickReusesTheFrame(t *testing.T) {
+	m := newModel(t)
+	draw(t, m)
+	hits, frame := m.hits, m.lastView.Content
+
+	m.Update(tickMsg(time.Now()))
+	if !m.reuse {
+		t.Fatal("an idle tick did not ask for the previous frame")
+	}
+	if got := m.View(); got.Content != frame {
+		t.Error("the idle tick's frame is not the frame that was on screen")
+	}
+	if m.hits != hits {
+		t.Error("an idle tick composed the frame again")
+	}
+}
+
+// The tick is still what removes an expired board message, so that one change
+// must compose the frame that drops it.
+func TestExpiredMessageClearsOnTickAndComposes(t *testing.T) {
+	m := gameModel(t)
+	m.game.message = "not a word"
+	m.game.msgUntil = time.Now().Add(time.Hour)
+	draw(t, m)
+	if !strings.Contains(sgr.ReplaceAllString(m.lastView.Content, ""), "not a word") {
+		t.Fatal("the test message was not on screen")
+	}
+
+	m.game.msgUntil = time.Now().Add(-time.Second)
+	m.Update(tickMsg(time.Now()))
+	if m.reuse {
+		t.Error("clearing an expired message asked for the previous frame")
+	}
+	if m.game.message != "" || !m.game.msgUntil.IsZero() {
+		t.Errorf("expired message survived the tick: %q until %v", m.game.message, m.game.msgUntil)
+	}
+	if strings.Contains(sgr.ReplaceAllString(m.View().Content, ""), "not a word") {
+		t.Error("the expired message was still drawn after the tick")
 	}
 }

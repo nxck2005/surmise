@@ -88,6 +88,11 @@ type gameScreen struct {
 	// of state recomputed from the guesses, never a cached answer: a stale entry
 	// would be a mark for a guess this board never made. See letters().
 	letters map[byte]game.Mark
+
+	// taken is the session's code cache, shared with the root so a new board
+	// started from here (tab then enter) reuses the set the root last built.
+	// Nil is a board built outside the root, which reads the store directly.
+	taken *codeCache
 }
 
 // resize records the terminal size. The root calls it on every WindowSizeMsg
@@ -182,7 +187,19 @@ func (m *gameScreen) leave() error {
 	if !m.persisted {
 		return nil
 	}
-	return m.store.Save(m.g)
+	return m.save()
+}
+
+// save writes the board's record and keeps the shared code cache in step with
+// the write it just made.
+func (m *gameScreen) save() error {
+	if err := m.store.Save(m.g); err != nil {
+		return err
+	}
+	if m.taken != nil {
+		m.taken.saved(m.store, m.g.ID)
+	}
+	return nil
 }
 
 // exit leaves the board for the menu, banking time and saving on the way out.
@@ -366,7 +383,7 @@ func (m *gameScreen) submit() tea.Cmd {
 	// Save after every guess: a kill -9 should cost nothing. That is the whole
 	// promise — a power cut may cost the last few seconds of saves, by choice;
 	// see store.writeFileAtomic.
-	if err := m.store.Save(m.g); err != nil {
+	if err := m.save(); err != nil {
 		m.notify("%s", saveFailed(err))
 	}
 	return nil
@@ -407,7 +424,7 @@ func (m *gameScreen) startNew() tea.Cmd {
 		return nil
 	}
 
-	g, err := newPuzzle(m.store, m.g.Length)
+	g, err := newPuzzleCached(m.store, m.taken, m.g.Length)
 	if err != nil {
 		m.notify("could not start puzzle: %v", err)
 		m.enter() // stay on the old board; leave() banked its time
@@ -436,12 +453,96 @@ func newPuzzle(s store.Store, length int) (*game.Game, error) {
 	return newPuzzleWith(s, length, game.New)
 }
 
+// codeCache is the set of six-digit codes already on disk, kept until the
+// store's write count moves. Reading it means listing every id and hashing it
+// with SHA-256, which sprint mode and every new board used to pay on every
+// deal. The zero value is empty and reads on first use.
+type codeCache struct {
+	writes uint64
+	ok     bool
+	codes  map[string]bool
+}
+
+func (c *codeCache) takenCodes(s store.Store) (map[string]bool, error) {
+	counter, counts := s.(store.Writes)
+	var writes uint64
+	if counts {
+		writes = counter.Writes()
+		if c.ok && writes == c.writes {
+			return c.codes, nil
+		}
+	}
+	codes, err := takenCodes(s)
+	if err != nil {
+		c.ok = false
+		return nil, err
+	}
+	c.codes, c.writes, c.ok = codes, writes, true
+	return codes, nil
+}
+
+// saved keeps the cache warm across the board's own save: a new puzzle's code
+// is now on disk, so the next new board does not have to list and hash the
+// whole history again. Anything other than exactly one write since the cache
+// was built — a backup restore, a store that does not count writes — drops the
+// cache rather than guess what changed.
+func (c *codeCache) saved(s store.Store, id string) {
+	if !c.ok {
+		return
+	}
+	counter, counts := s.(store.Writes)
+	if !counts {
+		c.ok = false
+		return
+	}
+	if w := counter.Writes(); w == c.writes+1 {
+		c.codes[game.Code(id)] = true
+		c.writes = w
+		return
+	}
+	c.ok = false
+}
+
+// wrote keeps a cache valid across a write that leaves the set a superset of
+// what is on disk — a delete, whose finished record leaves a tombstone behind
+// and whose code stays reserved either way. A write of any other size drops it.
+func (c *codeCache) wrote(s store.Store) {
+	if !c.ok {
+		return
+	}
+	counter, counts := s.(store.Writes)
+	if !counts {
+		c.ok = false
+		return
+	}
+	if w := counter.Writes(); w == c.writes+1 {
+		c.writes = w
+		return
+	}
+	c.ok = false
+}
+
+// newPuzzleCached is newPuzzle sharing a code cache across the session.
+func newPuzzleCached(s store.Store, c *codeCache, length int) (*game.Game, error) {
+	return newPuzzleWithCache(s, c, length, game.New)
+}
+
 // newPuzzleWith is newPuzzle with the draw injected, since random ids cannot be
 // made to collide on demand.
 func newPuzzleWith(s store.Store, length int, draw func(int) (*game.Game, error)) (*game.Game, error) {
+	return newPuzzleWithCache(s, nil, length, draw)
+}
+
+func newPuzzleWithCache(s store.Store, cache *codeCache, length int, draw func(int) (*game.Game, error)) (*game.Game, error) {
 	const attempts = 8
 
-	taken, err := takenCodes(s)
+	var taken map[string]bool
+	var err error
+	if cache != nil {
+		taken, err = cache.takenCodes(s)
+	} else {
+		taken, err = takenCodes(s)
+	}
 	if err != nil {
 		return nil, err
 	}

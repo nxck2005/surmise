@@ -294,31 +294,69 @@ func Build(s store.Store, settings store.Settings, themes []theme.File, app stri
 	// A backup somebody diffs or checksums is worth more than one they cannot.
 	sortByID(games)
 
-	a := Archive{
+	head, err := json.Marshal(struct {
+		Format    string    `json:"format"`
+		Version   int       `json:"version"`
+		CreatedAt time.Time `json:"createdAt"`
+		App       string    `json:"app,omitempty"`
+	}{
 		Format:    Format,
 		Version:   Version,
 		CreatedAt: now.UTC().Truncate(time.Second),
 		App:       app,
-		Puzzles:   make([]json.RawMessage, 0, len(games)),
-		Themes:    themes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("backup: encode archive: %w", err)
 	}
+
+	// Encode each record once and join the pieces directly rather than putting
+	// them in []json.RawMessage under json.Marshal: encoding a RawMessage runs
+	// appendCompact over every byte to re-validate and compact JSON that
+	// store.EncodeRecord just produced.
+	var settingsJSON []byte
+	if settings != (store.Settings{}) {
+		settingsJSON, err = json.Marshal(&settings)
+		if err != nil {
+			return nil, fmt.Errorf("backup: encode archive: %w", err)
+		}
+	}
+	var themesJSON []byte
+	if len(themes) > 0 {
+		themesJSON, err = json.Marshal(themes)
+		if err != nil {
+			return nil, fmt.Errorf("backup: encode archive: %w", err)
+		}
+	}
+
+	records := make([][]byte, 0, len(games))
+	size := len(head) + 64 + len(settingsJSON) + len(themesJSON)
 	for _, g := range games {
 		b, err := store.EncodeRecord(g)
 		if err != nil {
 			return nil, fmt.Errorf("backup: encode %s: %w", g.ID, err)
 		}
-		a.Puzzles = append(a.Puzzles, b)
+		records = append(records, b)
+		size += len(b) + 1
 	}
-	if settings != (store.Settings{}) {
-		a.Settings = &settings
+	out := make([]byte, 0, size)
+	out = append(out, head[:len(head)-1]...) // everything before the closing brace
+	out = append(out, `,"puzzles":[`...)
+	for i, b := range records {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, b...)
 	}
-
-	// Compact, like the records it carries: the encoder would re-indent each
-	// one, and an archive is a copy to move, not a file to read.
-	out, err := json.Marshal(a)
-	if err != nil {
-		return nil, fmt.Errorf("backup: encode archive: %w", err)
+	out = append(out, ']')
+	if len(settingsJSON) > 0 {
+		out = append(out, `,"settings":`...)
+		out = append(out, settingsJSON...)
 	}
+	if len(themesJSON) > 0 {
+		out = append(out, `,"themes":`...)
+		out = append(out, themesJSON...)
+	}
+	out = append(out, '}')
 	if err := checkSize(len(out)); err != nil {
 		return nil, err
 	}

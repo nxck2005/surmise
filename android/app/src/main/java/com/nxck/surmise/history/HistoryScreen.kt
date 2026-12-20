@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.nxck.surmise.MiniBoard
 import com.nxck.surmise.R
 import com.nxck.surmise.core.gen.HistoryItem
+import com.nxck.surmise.dateFormatter
 import com.nxck.surmise.design.CapsuleButton
 import com.nxck.surmise.design.CapsuleShape
 import com.nxck.surmise.design.CapsuleStyle
@@ -53,7 +54,6 @@ import com.nxck.surmise.record.dayText
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -81,17 +81,40 @@ private enum class Pick { Length, Kind, Status }
  * it was last played when it has none.
  */
 fun historyDay(i: HistoryItem): LocalDate? =
-    runCatching { LocalDate.parse(i.day) }.getOrNull()
-        ?: runCatching { OffsetDateTime.parse(i.updatedAt).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
+    if (i.day.isEmpty()) {
+        updatedDay(i)
+    } else {
+        runCatching { LocalDate.parse(i.day) }.getOrNull() ?: updatedDay(i)
+    }
+
+private fun updatedDay(i: HistoryItem): LocalDate? =
+    runCatching { OffsetDateTime.parse(i.updatedAt).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
 
 /** The rows under their days, in the order the list has them (newest first). */
-fun groupByDay(items: List<HistoryItem>): List<Pair<LocalDate?, List<HistoryItem>>> =
-    items.groupBy(::historyDay).toList()
+fun groupByDay(items: List<HistoryItem>): List<Pair<LocalDate?, List<HistoryItem>>> {
+    // A day's puzzles all carry the same date string. Parsing it once per row
+    // re-read the calendar for every item in a history that can be thousands
+    // long; the memo makes it one parse per valid day. A row whose day does not
+    // parse falls back to its own updatedAt, so it is not cached under the bad
+    // string: two rows sharing one malformed day can have different times.
+    val days = HashMap<String, LocalDate>()
+    fun dayOf(i: HistoryItem): LocalDate? {
+        if (i.day.isEmpty()) return updatedDay(i)
+        days[i.day]?.let { return it }
+        val parsed = runCatching { LocalDate.parse(i.day) }.getOrNull()
+        if (parsed != null) {
+            days[i.day] = parsed
+            return parsed
+        }
+        return updatedDay(i)
+    }
+    return items.groupBy(::dayOf).toList()
+}
 
 /** "wednesday, nov 4", with the year when it is not this one. */
 fun dayHeading(d: LocalDate, today: LocalDate): String {
     val pattern = if (d.year == today.year) "EEEE, MMM d" else "EEEE, MMM d, yyyy"
-    return d.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault())).lowercase(Locale.getDefault())
+    return d.format(dateFormatter(pattern)).lowercase(Locale.getDefault())
 }
 
 /**
@@ -116,7 +139,10 @@ fun HistoryScreen(
     var kind by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("") }
     val filter = HistoryFilter(length, kind, status, day)
-    val shown = items.filter(filter::matches)
+    // Filtering and grouping are over the whole history, which can be
+    // thousands of rows; they belong to the data, not to the frame. Moving a
+    // sheet, picking a chip or a theme tick used to redo both.
+    val grouped = remember(items, filter) { groupByDay(items.filter(filter::matches)) }
     var asking by remember { mutableStateOf<HistoryItem?>(null) }
     var picking by remember { mutableStateOf<Pick?>(null) }
 
@@ -133,7 +159,7 @@ fun HistoryScreen(
                     if (day != "") DayChip(day, onClearDay)
                 }
             }
-            if (shown.isEmpty()) {
+            if (grouped.isEmpty()) {
                 item {
                     SurmiseText(
                         stringResource(if (items.isEmpty()) R.string.history_empty else R.string.history_none_match),
@@ -144,7 +170,7 @@ fun HistoryScreen(
                     )
                 }
             }
-            for ((d, rows) in groupByDay(shown)) {
+            for ((d, rows) in grouped) {
                 item(key = "day:$d") {
                     val heading = when (d) {
                         null -> ""
@@ -298,8 +324,10 @@ private fun HistoryRow(item: HistoryItem, first: Boolean, last: Boolean, onOpen:
     val tokens = SurmiseTheme.tokens
     val type = SurmiseTheme.type
     val haptic = LocalHapticFeedback.current
-    val shape = SquircleShape(Radii.card, top = first, bottom = last)
+    val shape = remember(first, last) { SquircleShape(Radii.card, top = first, bottom = last) }
     val tries = item.length + 1
+    val marks = remember(item.marks) { miniMarks(item.marks) }
+    val date = remember(item.updatedAt) { shortDate(item.updatedAt) }
     Column(Modifier.padding(horizontal = 16.dp).background(tokens.card, shape)) {
         Row(
             Modifier
@@ -321,14 +349,14 @@ private fun HistoryRow(item: HistoryItem, first: Boolean, last: Boolean, onOpen:
                 MiniBoard(
                     item.length,
                     tries,
-                    miniMarks(item.marks),
+                    marks,
                     cell = if (item.length >= 6) 4.dp else 5.dp,
                     gap = 1.dp,
                 )
             }
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 SurmiseText(rowTitle(item), type.body, tokens.ink, maxLines = 1)
-                SurmiseText(shortDate(item.updatedAt), type.footnote, tokens.inkMuted)
+                SurmiseText(date, type.footnote, tokens.inkMuted)
             }
             val (text, color) = when (item.status) {
                 "won" -> stringResource(R.string.history_solved, item.attempts, tries) to tokens.accentText
@@ -354,5 +382,5 @@ private fun rowTitle(i: HistoryItem): String = when (i.kind) {
 /** "nov 1" from the engine's RFC 3339 time, or "" when it does not parse. */
 fun shortDate(rfc3339: String): String = runCatching {
     OffsetDateTime.parse(rfc3339).atZoneSameInstant(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())).lowercase(Locale.getDefault())
+        .format(dateFormatter("MMM d")).lowercase(Locale.getDefault())
 }.getOrDefault("")

@@ -49,8 +49,10 @@ type dailyCountMsg struct {
 }
 
 // consent reports whether the player allows the network right now, and the
-// server has not turned this client away.
-func (m *Model) consent() bool { return !m.gone && m.settingsOf().Network }
+// server has not turned this client away. The preference is cached on the
+// model (see Model.network) and written by saveSettings, so asking this from a
+// tick or a frame never opens the store.
+func (m *Model) consent() bool { return !m.gone && m.network }
 
 // dailyOnline reports whether the daily count may be used: consent, and a
 // server that has not switched the feature off.

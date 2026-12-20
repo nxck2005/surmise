@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/nxck2005/surmise/internal/brand"
@@ -78,11 +79,19 @@ func Open(dir string) *Library {
 	// the next Changed says yes and the edit is picked up on the following
 	// reload. Stamping afterwards would record the new state against the old
 	// contents, and that edit would never be seen again.
-	l := &Library{dir: dir, stamp: Stamp(dir), byName: map[string]Entry{}}
-	l.loadFS(bundled, "themes", "built-in")
-	if dir != "" {
-		l.loadDir(dir)
+	bundledTheme := bundledEntries()
+	l := &Library{dir: dir, stamp: Stamp(dir)}
+	if dir == "" {
+		// The browser build and any bundled-only library: the parsed embedded
+		// themes never change, so a fresh slice is the whole library.
+		l.entries = slices.Clone(bundledTheme)
+		return l
 	}
+	l.byName = make(map[string]Entry, len(bundledTheme))
+	for _, e := range bundledTheme {
+		l.byName[e.Name] = e
+	}
+	l.loadDir(dir)
 	l.entries = make([]Entry, 0, len(l.byName))
 	for _, e := range l.byName {
 		l.entries = append(l.entries, e)
@@ -91,6 +100,29 @@ func Open(dir string) *Library {
 	l.byName = nil
 	return l
 }
+
+// bundledEntries parses the embedded themes once per process. They are bytes
+// compiled into the binary, so parsing them again for every Open — at startup,
+// on a directory reload, and for every bundled-only library in the browser —
+// produced the same entries and about 110 KB of garbage each time. Entries are
+// read-only after Open; a user file shadows one by name in the map rather than
+// changing the cached Entry.
+var bundledEntries = sync.OnceValue(func() []Entry {
+	var raw []Entry
+	entries, err := fs.ReadDir(bundled, "themes")
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		b, err := fs.ReadFile(bundled, path.Join("themes", e.Name()))
+		if err != nil {
+			continue
+		}
+		raw = append(raw, themeFile(e.Name(), b, "built-in"))
+	}
+	slices.SortFunc(raw, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	return raw
+})
 
 // Stamp summarises a themes directory without opening a single file: the name,
 // size and modification time of every *.toml in it. Two stamps that differ mean
@@ -162,21 +194,6 @@ func (l *Library) Reopen() *Library {
 // Bundled returns only the themes compiled into the binary. Tests and the
 // no-config path use it.
 func Bundled() *Library { return Open("") }
-
-func (l *Library) loadFS(fsys fs.FS, dir, source string) {
-	entries, err := fs.ReadDir(fsys, dir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		// embed.FS paths are always slash-separated, whatever the host OS.
-		b, err := fs.ReadFile(fsys, path.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		l.add(themeFile(e.Name(), b, source))
-	}
-}
 
 func (l *Library) loadDir(dir string) {
 	entries, err := os.ReadDir(dir)

@@ -115,6 +115,29 @@ func HasID(ids []string, id string) bool {
 	return ok
 }
 
+// Exists reports whether id is one of the store's records, with the same
+// answer HasID(IDs(), id) would give — tombstones and unreadable records
+// included, invalid ids and directories excluded — without enumerating the
+// whole store. JSON stats the one file; KVStore fetches the one key.
+type Existser interface {
+	Exists(id string) (bool, error)
+}
+
+// RecordExists answers "is this id a record in s" through Existser when the
+// store implements it, and falls back to IDs otherwise (an embedded interface
+// or a test double still works). The point is to keep the daily/challenge
+// point checks from turning into an O(history) directory or localStorage scan.
+func RecordExists(s Store, id string) (bool, error) {
+	if e, ok := s.(Existser); ok {
+		return e.Exists(id)
+	}
+	ids, err := s.IDs()
+	if err != nil {
+		return false, err
+	}
+	return HasID(ids, id), nil
+}
+
 func summarize(g *game.Game) Summary {
 	return Summary{
 		ID:        g.ID,

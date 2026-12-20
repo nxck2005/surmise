@@ -3,6 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Starts the wasm download alongside the stylesheets and scripts instead
+         of after boot.js runs; scripts/build-web.sh stamps the ?v= hash. -->
+    <link rel="preload" href="surmise.wasm" as="fetch" type="application/wasm" crossorigin />
     <title>surmise</title>
     <meta name="description" content="A word-guessing game for the terminal, in your browser." />
     <!-- One tile in the default theme's "correct" colour. The PNG is for iOS,

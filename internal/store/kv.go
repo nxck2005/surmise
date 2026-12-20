@@ -177,6 +177,17 @@ func (s *KVStore) IDs() ([]string, error) {
 	return ids, nil
 }
 
+// Exists reports whether id names a stored puzzle, matching
+// HasID(IDs(), id) without enumerating every key. On localStorage that is one
+// getItem instead of one key(i) call per key in the whole origin.
+func (s *KVStore) Exists(id string) (bool, error) {
+	if !game.ValidID(id) {
+		return false, nil
+	}
+	_, ok := s.kv.Get(kvPuzzleKey(id))
+	return ok, nil
+}
+
 // All returns every readable record, tombstones included — stats need them to
 // see where a deleted puzzle broke a streak. An unreadable value is skipped
 // rather than failing the whole call, so one bad record cannot lock the player

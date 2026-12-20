@@ -137,11 +137,32 @@ const statWidth = 20
 func renderStatRow(stats []stat) string {
 	labels := make([]string, len(stats))
 	values := make([]string, len(stats))
+	fast := true
 	for i, s := range stats {
-		labels[i], values[i] = padPair(
-			st.muted.Render(s.label), st.statValue.Render(s.value), statWidth)
+		a := st.muted.Render(s.label)
+		b := st.statValue.Render(s.value)
+		if lipgloss.Width(a) > statWidth || lipgloss.Width(b) > statWidth {
+			fast = false
+			break
+		}
+		labels[i], values[i] = padPair(a, b, statWidth)
 	}
-	return strings.Join(labels, "") + "\n" + strings.Join(values, "")
+	if fast {
+		return strings.Join(labels, "") + "\n" + strings.Join(values, "")
+	}
+	// A line wider than the cell cannot be padded by padPair: the old
+	// Width(statWidth) box wraps it into more than one line. Fall back to that
+	// path so an unusually long label or figure still lays out as it did.
+	blocks := make([]string, len(stats))
+	for i, s := range stats {
+		blocks[i] = lipgloss.NewStyle().Width(statWidth).Render(
+			lipgloss.JoinVertical(lipgloss.Left,
+				st.muted.Render(s.label),
+				st.statValue.Render(s.value),
+			),
+		)
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
 }
 
 // padPair pads two lines to statWidth cells and to each other, the way a
