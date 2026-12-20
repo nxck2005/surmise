@@ -28,8 +28,20 @@ fun Modifier.pressable(
     role: Role = Role.Button,
 ): Modifier {
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
     val moving = SurmiseTheme.motion.enabled
+    // With motion off, the scale is fixed at 1: collecting the press and
+    // running an animation per control kept a coroutine alive for every
+    // button on a screen (the year grid alone has 371), all doing nothing.
+    if (!moving || !enabled) {
+        return this.clickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+        )
+    }
+    val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled && moving) PRESS_SCALE else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),

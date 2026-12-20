@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import com.nxck.surmise.design.hex
 import com.nxck.surmise.design.pressable
 
 /** What the settings tab shows: the engine's settings and the phone's own. */
+@Immutable
 data class SettingsState(
     val settings: Settings,
     val theme: String,
@@ -67,6 +69,7 @@ data class SettingsState(
     val backupNote: BackupNote? = null,
 )
 
+@Immutable
 class SettingsActions(
     val onName: (String) -> Unit,
     val onLength: (Int) -> Unit,
@@ -250,8 +253,13 @@ private fun Themes(themes: List<ThemeInfo>, chosen: String, onTheme: (String) ->
     val tokens = SurmiseTheme.tokens
     // A pair shows once, by its dark side; a light theme shows alone only
     // when its partner is missing. Night and day are the first card already.
-    val shown = themes.filter { t ->
-        t.name !in Bundled && (t.pair.isEmpty() || t.dark || themes.none { it.name == t.pair })
+    // The filter scans every theme once more to find each partner, so it is
+    // remembered rather than rerun whenever a setting changes.
+    val shown = remember(themes) {
+        val names = themes.mapTo(HashSet()) { it.name }
+        themes.filter { t ->
+            t.name !in Bundled && (t.pair.isEmpty() || t.dark || t.pair !in names)
+        }
     }
     Column(Modifier.padding(vertical = 12.dp)) {
         SurmiseText(stringResource(R.string.set_theme), SurmiseTheme.type.body, tokens.ink, Modifier.padding(bottom = 10.dp))

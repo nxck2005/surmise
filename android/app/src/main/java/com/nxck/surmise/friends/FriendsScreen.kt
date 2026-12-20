@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nxck.surmise.R
 import com.nxck.surmise.Segmented
+import com.nxck.surmise.dateFormatter
 import com.nxck.surmise.core.gen.RoomEntryView
 import com.nxck.surmise.design.CapsuleButton
 import com.nxck.surmise.design.CapsuleStyle
@@ -52,7 +54,6 @@ import com.nxck.surmise.modes.ChallengeState
 import com.nxck.surmise.refusalText
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** What a typed code is, by its length once spaces and dashes are out. */
@@ -72,6 +73,7 @@ fun codeKind(code: String): CodeKind? = when (code.length) {
 enum class FriendsSheet { Room, Challenge }
 
 /** Everything the friends tab shows. */
+@Immutable
 data class FriendsState(
     /** Whether rooms can be played: online, and the server has them. */
     val rooms: Boolean,
@@ -83,6 +85,7 @@ data class FriendsState(
 )
 
 /** What the friends tab's taps do. */
+@Immutable
 data class FriendsActions(
     val onCode: (String) -> Unit = {},
     val onSheet: (FriendsSheet) -> Unit = {},
@@ -236,8 +239,7 @@ private fun EntryRow(e: RoomEntryView, first: Boolean, onOpen: () -> Unit) {
 }
 
 private fun dayText(ms: Long): String =
-    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
-        .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())).lowercase(Locale.getDefault())
+    dateFormatter("MMM d").format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())).lowercase(Locale.getDefault())
 
 /** The friends tab's sheets: make a room, or send a challenge. */
 @Composable

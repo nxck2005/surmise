@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -35,6 +36,7 @@ import com.nxck.surmise.BackButton
 import com.nxck.surmise.R
 import com.nxck.surmise.Segmented
 import com.nxck.surmise.clockText
+import com.nxck.surmise.dateFormatter
 import com.nxck.surmise.core.gen.CalendarView
 import com.nxck.surmise.core.gen.DayView
 import com.nxck.surmise.core.gen.FormView
@@ -46,7 +48,6 @@ import com.nxck.surmise.design.SurmiseTheme
 import com.nxck.surmise.design.pressable
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** How many weeks the year grid shows, ending with this one. */
@@ -111,10 +112,13 @@ private fun YearCard(c: CalendarView, onDay: (String) -> Unit, modifier: Modifie
     val tokens = SurmiseTheme.tokens
     val type = SurmiseTheme.type
     val today = runCatching { LocalDate.parse(c.today) }.getOrNull() ?: return
-    val byDay = c.days.associateBy { it.day }
+    val byDay = remember(c.days) { c.days.associateBy { it.day } }
     var picked by rememberSaveable { mutableStateOf(c.today) }
     // The grid starts on the monday YEAR_WEEKS-1 weeks before this week's.
-    val start = today.with(DayOfWeek.MONDAY).minusWeeks((YEAR_WEEKS - 1).toLong())
+    val start = remember(today) { today.with(DayOfWeek.MONDAY).minusWeeks((YEAR_WEEKS - 1).toLong()) }
+    val cellShape = remember { SquircleShape(1.dp) }
+    val chart = tokens.chartHighlight
+    val empty = tokens.ink.copy(alpha = 0.06f)
     Card(modifier.fillMaxWidth()) {
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -136,7 +140,7 @@ private fun YearCard(c: CalendarView, onDay: (String) -> Unit, modifier: Modifie
                                             Modifier
                                                 .size(cell)
                                                 .pressable(onClick = { picked = key })
-                                                .background(if (on) tokens.ink else heat(byDay[key]?.games ?: 0), SquircleShape(1.dp)),
+                                                .background(if (on) tokens.ink else heat(byDay[key]?.games ?: 0, chart, empty), cellShape),
                                         )
                                     }
                                 }
@@ -181,8 +185,11 @@ private fun YearCard(c: CalendarView, onDay: (String) -> Unit, modifier: Modifie
 @Composable
 internal fun YearStrip(c: CalendarView?, weeks: Int, modifier: Modifier = Modifier) {
     val today = c?.today?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: LocalDate.now()
-    val byDay = c?.days.orEmpty().associate { it.day to it.games }
-    val start = today.with(DayOfWeek.MONDAY).minusWeeks((weeks - 1).toLong())
+    val byDay = remember(c?.days) { c?.days.orEmpty().associate { it.day to it.games } }
+    val start = remember(today, weeks) { today.with(DayOfWeek.MONDAY).minusWeeks((weeks - 1).toLong()) }
+    val cellShape = remember { SquircleShape(2.dp) }
+    val chart = SurmiseTheme.tokens.chartHighlight
+    val empty = SurmiseTheme.tokens.ink.copy(alpha = 0.06f)
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val gap = 2.dp
         val cell = ((maxWidth - gap * (weeks - 1)) / weeks).coerceAtMost(12.dp)
@@ -196,7 +203,7 @@ internal fun YearStrip(c: CalendarView?, weeks: Int, modifier: Modifier = Modifi
                             if (day.isAfter(today)) {
                                 Box(m)
                             } else {
-                                Box(m.background(heat(byDay[day.toString()] ?: 0), SquircleShape(2.dp)))
+                                Box(m.background(heat(byDay[day.toString()] ?: 0, chart, empty), cellShape))
                             }
                         }
                     }
@@ -213,8 +220,18 @@ internal fun MonthLabels(start: LocalDate, step: Dp, weeks: Int = YEAR_WEEKS) {
     Box(Modifier.fillMaxWidth().height(14.dp)) {
         for (w in 0 until weeks) {
             val weekStart = start.plusWeeks(w.toLong())
-            val first = (0 until 7).map { weekStart.plusDays(it.toLong()) }.firstOrNull { it.dayOfMonth == 1 } ?: continue
+            // The first day of a month in this week, if there is one. A list
+            // of seven dates per column was 371 allocations per composition.
+            var first: LocalDate? = null
+            for (d in 0 until 7) {
+                val day = weekStart.plusDays(d.toLong())
+                if (day.dayOfMonth == 1) {
+                    first = day
+                    break
+                }
+            }
             if (w > weeks - 3) continue
+            first ?: continue
             SurmiseText(
                 monthText(first),
                 SurmiseTheme.type.footnote,
@@ -228,16 +245,20 @@ internal fun MonthLabels(start: LocalDate, step: Dp, weeks: Int = YEAR_WEEKS) {
 
 /** The year grid's five steps of the chart colour, by games that day. */
 @Composable
-internal fun heat(games: Int): Color {
-    val c = SurmiseTheme.tokens.chartHighlight
-    return when {
-        games <= 0 -> SurmiseTheme.tokens.ink.copy(alpha = 0.06f)
-        games == 1 -> c.copy(alpha = 0.3f)
-        games == 2 -> c.copy(alpha = 0.5f)
-        games <= 4 -> c.copy(alpha = 0.7f)
-        games <= 7 -> c.copy(alpha = 0.85f)
-        else -> c
-    }
+internal fun heat(games: Int): Color = heat(games, SurmiseTheme.tokens.chartHighlight, SurmiseTheme.tokens.ink.copy(alpha = 0.06f))
+
+/**
+ * [heat] with the two theme colours already read. The year grid asks for this
+ * once per day — 371 times on the year screen — and each call used to read the
+ * composition local and make the same alpha copies.
+ */
+internal fun heat(games: Int, c: Color, empty: Color): Color = when {
+    games <= 0 -> empty
+    games == 1 -> c.copy(alpha = 0.3f)
+    games == 2 -> c.copy(alpha = 0.5f)
+    games <= 4 -> c.copy(alpha = 0.7f)
+    games <= 7 -> c.copy(alpha = 0.85f)
+    else -> c
 }
 
 @Composable
@@ -246,11 +267,11 @@ private fun dayLine(d: DayView): String =
 
 /** "oct". */
 fun monthText(d: LocalDate): String =
-    d.format(DateTimeFormatter.ofPattern("MMM", Locale.getDefault())).lowercase(Locale.getDefault())
+    d.format(dateFormatter("MMM")).lowercase(Locale.getDefault())
 
 /** "wed, october 28". */
 fun dayText(d: LocalDate): String =
-    d.format(DateTimeFormatter.ofPattern("EEE, MMMM d", Locale.getDefault())).lowercase(Locale.getDefault())
+    d.format(dateFormatter("EEE, MMMM d")).lowercase(Locale.getDefault())
 
 /** The last games against all time: won, guesses and time, side by side. */
 @Composable

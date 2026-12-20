@@ -50,7 +50,10 @@ class CoreHandle private constructor(
     private val zoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val zone = TimeZone.getDefault().id
-            dispatcher.executor.execute { runCatching { engine.setZone(zone) } }
+            dispatcher.executor.execute {
+                runCatching { engine.setZone(zone) }
+                    .onSuccess { bus.tryEmit(Event("zone", "{}")) }
+            }
         }
     }
 

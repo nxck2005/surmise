@@ -44,7 +44,9 @@ import com.nxck.surmise.sprint.SprintModel
 import com.nxck.surmise.settings.Appearance
 import com.nxck.surmise.settings.Prefs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /** A screen pushed over the tabs. The tabs are the root and never popped. */
@@ -88,6 +90,22 @@ enum class Tab { Play, Friends, You }
 class AppModel(val core: CoreHandle, private val scope: CoroutineScope, val prefs: Prefs) {
     private val client get() = core.client
 
+    /** Whether [settings] has been read successfully from the engine. */
+    private var settingsLoaded = false
+
+    /** Settings reads in flight, so a recovery open waits for one rather than duplicating it. */
+    private var settingsInFlight = 0
+
+    // A home read captures a generation for each part it fetches, and only the
+    // newest read of that part may commit. History decoding runs on a
+    // background pool, so without this a slow old decode could overwrite a
+    // newer list. Full reads have their own tokens so a light read (which
+    // skips history) cannot cancel a full read's settings or history.
+    private var settingsReadGen = 0L
+    private var historyReadGen = 0L
+    private var dailyReadGen = 0L
+    private var onlineReadGen = 0L
+
     var stack by mutableStateOf(listOf<Route>(Route.Tabs))
         private set
     var tab by mutableStateOf(Tab.Play)
@@ -125,26 +143,104 @@ class AppModel(val core: CoreHandle, private val scope: CoroutineScope, val pref
             core.events.collect { e ->
                 when (e.kind) {
                     "online" -> refreshOnline()
+                    "zone" -> refreshHome()
                     "room" -> {
                         rooms.refresh()
                         if (top == Route.RoomResult) readRoomResult()
+                        // A round can finish and save while its screen is not
+                        // up; pick the new history row up. On the room screen,
+                        // leaving goes through the pop path's full refresh.
+                        if (top != Route.Room) refreshHistory()
                     }
                 }
             }
         }
     }
 
-    /** Reads everything home shows. Called on start and on each return home. */
-    fun refreshHome() {
+    /**
+     * Reads everything home shows. Called on start, on returning from a board
+     * or a room, and after a save or delete.
+     */
+    fun refreshHome() = readHome(full = true)
+
+    /** Re-reads only the history, for a background round saved elsewhere. */
+    private fun refreshHistory() {
+        val generation = ++historyReadGen
         scope.launch {
-            runCatching { settings = client.settingsGet() }
-            runCatching { daily = client.dailyView(DayRequest()) }
-            runCatching { history = client.historyList().items }
-            runCatching { online = client.onlineMenuCount() }
+            runCatching { withContext(Dispatchers.Default) { client.historyList() } }
+                .onSuccess { if (generation == historyReadGen) history = it.items }
+        }
+    }
+
+    /**
+     * The return from a screen that cannot write a puzzle: settings, the year,
+     * how-to, about, a sprint's setup, a room's saved result. The history is
+     * the app's largest read and cannot have moved there; the daily (a screen
+     * can be left after UTC midnight) and the online counts are still read, so
+     * a count that moved while the screen was open is not left behind.
+     */
+    private fun refreshCounts() = readHome(full = false)
+
+    private fun readHome(full: Boolean) {
+        val utcDay = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+        val fetchDaily = full || daily?.day != utcDay
+        val settingsGen = if (full) ++settingsReadGen else -1L
+        val historyGen = if (full) ++historyReadGen else -1L
+        val dailyGen = if (fetchDaily) ++dailyReadGen else -1L
+        val onlineGen = ++onlineReadGen
+        if (full) settingsInFlight++
+        scope.launch {
+            if (full) {
+                try {
+                    if (settingsGen == settingsReadGen) {
+                        runCatching { client.settingsGet() }.onSuccess {
+                            if (settingsGen == settingsReadGen) {
+                                settings = it
+                                settingsLoaded = true
+                            }
+                        }
+                    }
+                } finally {
+                    settingsInFlight--
+                }
+                if (historyGen == historyReadGen) {
+                    // The history is the one answer big enough that decoding it
+                    // on the main thread can drop a frame: a 10,000-puzzle list
+                    // is ~1.7 MB of JSON. It is pure CPU on a background pool,
+                    // and the state write still lands on the main thread.
+                    runCatching { withContext(Dispatchers.Default) { client.historyList() } }
+                        .onSuccess { if (historyGen == historyReadGen) history = it.items }
+                }
+            }
+            // A light read needs today's daily only when the clock has rolled
+            // over; a daily's rows change only with a board, and that path is
+            // the full read. Opening three daily records per back gesture was
+            // the other half of the light path's I/O.
+            if (fetchDaily && dailyGen == dailyReadGen) {
+                runCatching { client.dailyView(DayRequest()) }
+                    .onSuccess { if (dailyGen == dailyReadGen) daily = it }
+            }
+            if (onlineGen == onlineReadGen) {
+                runCatching { client.onlineMenuCount() }
+                    .onSuccess { if (onlineGen == onlineReadGen) online = it }
+            }
+            if (onlineGen != onlineReadGen) return@launch
             // Everyone's counts for today's three, shown on the daily card.
-            val day = daily?.day
+            // Only a finished board has a public count; asking about an open
+            // or untouched mode was a call for nothing.
+            val view = daily
+            val day = view?.day
             if (day != null && online.consent && online.daily) {
-                for (n in 4..6) runCatching { online = client.onlineDailyCount(CountRequest(day, n)) }
+                val done = view.rows
+                    .filter { it.state == "won" || it.state == "lost" }
+                    .map { it.length }
+                    .toSet()
+                for (n in 4..6) {
+                    if (onlineGen != onlineReadGen) break
+                    if (n !in done) continue
+                    runCatching { client.onlineDailyCount(CountRequest(day, n)) }
+                        .onSuccess { if (onlineGen == onlineReadGen) online = it }
+                }
             }
         }
     }
@@ -237,10 +333,27 @@ class AppModel(val core: CoreHandle, private val scope: CoroutineScope, val pref
         }
     }
 
-    /** Reads what the settings tab shows. */
+    /**
+     * Reads what the settings tab shows. Themes and about info are always
+     * re-read. The settings themselves are already current after a successful
+     * [refreshHome], [update] or [importBackup], so the usual open skips that
+     * read; when no read has succeeded yet (a failed or still pending startup
+     * read), it reads them so Settings recovers instead of staying on defaults.
+     */
     fun refreshSettings() {
+        val loadSettings = !settingsLoaded && settingsInFlight == 0
+        if (loadSettings) settingsInFlight++
         scope.launch {
-            runCatching { settings = client.settingsGet() }
+            if (loadSettings) {
+                try {
+                    runCatching { client.settingsGet() }.onSuccess {
+                        settings = it
+                        settingsLoaded = true
+                    }
+                } finally {
+                    settingsInFlight--
+                }
+            }
             runCatching { themes = client.themesList().items }
             runCatching { info = client.appInfo() }
         }
@@ -249,24 +362,45 @@ class AppModel(val core: CoreHandle, private val scope: CoroutineScope, val pref
     /** Changes engine settings; the answer is the settings as saved. */
     fun update(patch: SettingsPatch) {
         scope.launch {
-            runCatching { settings = client.settingsUpdate(patch) }
+            runCatching { client.settingsUpdate(patch) }.onSuccess {
+                settings = it
+                settingsLoaded = true
+            }
             if (patch.network != null) refreshOnline()
         }
     }
 
-    /** Writes the backup archive to [write], which the file picker opened. */
+    /**
+     * Writes the backup archive to [write], which the file picker opened.
+     * The archive can be megabytes, so the file half runs on the IO pool:
+     * opening and writing a document stream on the main thread is exactly
+     * the kind of disk work that drops frames or shows an ANR dialog.
+     */
     fun exportBackup(write: (ByteArray) -> Unit) {
         scope.launch {
-            backupNote = runCatching { write(core.exportBackup()) }
-                .fold({ BackupNote.Saved }, { BackupNote.Failed })
+            backupNote = runCatching {
+                val bytes = core.exportBackup()
+                withContext(Dispatchers.IO) { write(bytes) }
+            }.fold({ BackupNote.Saved }, { BackupNote.Failed })
         }
     }
 
     /** Merges the archive [read] gives into the install. */
     fun importBackup(read: () -> ByteArray) {
         scope.launch {
-            backupNote = runCatching { core.importBackup(read()) }
-                .fold({ BackupNote.Restored(it) }, { BackupNote.Failed })
+            val imported = runCatching {
+                // Reading the picked document is the same disk work as the
+                // export's write, and just as wrong on the main thread.
+                val bytes = withContext(Dispatchers.IO) { read() }
+                core.importBackup(bytes)
+            }
+            backupNote = imported.fold({ BackupNote.Restored(it) }, { BackupNote.Failed })
+            if (imported.isSuccess) {
+                // A restore may have filled settings; refreshHome reads them
+                // again, and its in-flight count keeps refreshSettings from
+                // issuing a second read.
+                settingsLoaded = false
+            }
             refreshHome()
             refreshSettings()
         }
@@ -585,9 +719,23 @@ class AppModel(val core: CoreHandle, private val scope: CoroutineScope, val pref
     val handlesBack: Boolean get() = top != Route.Tabs || tab != Tab.Play || friendsSheet != null
 
     private fun pop() {
+        val leaving = top
         if (stack.size > 1) stack = stack.dropLast(1)
-        refreshHome()
-        if (tab == Tab.You) refreshRecord()
+        when (leaving) {
+            // Both can have written history: the board saves as it closes and
+            // a room round is saved when it finishes.
+            Route.Board, Route.Room -> {
+                refreshHome()
+                if (tab == Tab.You) refreshRecord()
+            }
+            // Nothing else can write a puzzle, so the history is left alone;
+            // the daily and the counts are cheap and can have moved. Settings
+            // is the one that can change the name the profile shows.
+            else -> {
+                refreshCounts()
+                if (leaving == Route.Settings && tab == Tab.You) refreshRecord()
+            }
+        }
     }
 
     private companion object {

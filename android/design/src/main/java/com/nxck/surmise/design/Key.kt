@@ -75,7 +75,7 @@ fun Key(
         KeyState.Correct -> tokens.tiles.correct.fill to tokens.tiles.correct.letter
         KeyState.Present -> tokens.tiles.present.fill to tokens.tiles.present.letter
     }
-    val shape = SquircleShape(Radii.key)
+    val shape = remember { SquircleShape(Radii.key) }
     // An unplayed key stands on a one-pixel ledge, like a real keycap.
     val ledge = state == KeyState.Face || state == KeyState.Special
     Box(
@@ -103,7 +103,8 @@ fun Key(
         contentAlignment = Alignment.Center,
     ) {
         if (letter != null) {
-            SurmiseText(letter.uppercaseChar().toString(), type.key, ink)
+            val label = remember(letter) { letter.uppercaseChar().toString() }
+            SurmiseText(label, type.key, ink)
         } else {
             content()
         }
@@ -126,7 +127,8 @@ private fun Balloon(letter: Char) {
             .background(fill, shape),
         contentAlignment = Alignment.Center,
     ) {
-        SurmiseText(letter.uppercaseChar().toString(), SurmiseTheme.type.tile, tokens.keyText)
+        val label = remember(letter) { letter.uppercaseChar().toString() }
+        SurmiseText(label, SurmiseTheme.type.tile, tokens.keyText)
     }
 }
 

@@ -90,10 +90,17 @@ fun SurmiseText(
     align: TextAlign? = null,
     maxLines: Int = Int.MAX_VALUE,
 ) {
+    // A TextStyle is immutable and copying one allocates; this composable is
+    // on every line of every screen and recomposes whenever its screen does.
+    // Remembering the resolved style keeps BasicText's argument stable and
+    // saves the copy when the inputs have not moved.
+    val resolved = remember(style, color, align) {
+        if (align != null) style.copy(color = color, textAlign = align) else style.copy(color = color)
+    }
     BasicText(
         text = text,
         modifier = modifier,
-        style = if (align != null) style.copy(color = color, textAlign = align) else style.copy(color = color),
+        style = resolved,
         maxLines = maxLines,
     )
 }

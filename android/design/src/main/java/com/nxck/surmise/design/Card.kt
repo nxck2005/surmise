@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -28,7 +29,7 @@ fun Card(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val tokens = SurmiseTheme.tokens
-    val shape = SquircleShape(radius)
+    val shape = remember(radius) { SquircleShape(radius) }
     val lifted = if (tokens.dark) {
         modifier
     } else {

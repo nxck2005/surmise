@@ -114,8 +114,13 @@ fun Tile(
         }
     }
 
-    val shape = SquircleShape(Radii.tile * (size / TileSize))
-    val look = tileLook(face, tokens)
+    val shape = remember(size) { SquircleShape(Radii.tile * (size / TileSize)) }
+    val look = remember(face, tokens) { tileLook(face, tokens) }
+    val letterText = remember(letter) { letter?.uppercaseChar()?.toString() }
+    val baseTile = SurmiseTheme.type.tile
+    val tileType = remember(baseTile, size) {
+        baseTile.copy(fontSize = baseTile.fontSize * (size / TileSize))
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -138,10 +143,10 @@ fun Tile(
             .then(if (look.border != Color.Transparent) Modifier.border(2.dp, look.border, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        if (letter != null) {
+        if (letterText != null) {
             SurmiseText(
-                text = letter.uppercaseChar().toString(),
-                style = SurmiseTheme.type.tile.copy(fontSize = SurmiseTheme.type.tile.fontSize * (size / TileSize)),
+                text = letterText,
+                style = tileType,
                 color = look.letter,
             )
         }

@@ -99,6 +99,9 @@ fun BoardScreen(
     // key never gives a tile's mark away before the tile does.
     var keys by remember { mutableStateOf(v.keys) }
     if (model.revealing < 0 && keys != v.keys) keys = v.keys
+    // The keyboard's answer per letter changes only when a row lands. It was
+    // rebuilt (and its 26 key states re-derived) on every typed letter.
+    val keyStates = remember(keys) { keys.entries.associate { (k, m) -> k.first() to keyStateOf(m) } }
 
     val shake = remember { Animatable(0f) }
     LaunchedEffect(model.shakes) {
@@ -187,7 +190,7 @@ fun BoardScreen(
             }
             NoteLine(model, Modifier.fillMaxWidth().height(72.dp))
             Keyboard(
-                states = keys.entries.associate { (k, m) -> k.first() to keyStateOf(m) },
+                states = keyStates,
                 onLetter = { haptics.tick(); model.type(it) },
                 onEnter = model::submit,
                 onDelete = model::delete,

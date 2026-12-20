@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +40,8 @@ import com.nxck.surmise.Page
 import com.nxck.surmise.R
 import com.nxck.surmise.Segmented
 import com.nxck.surmise.clockText
+import com.nxck.surmise.dateFormatter
+import com.nxck.surmise.localizedTimeFormatter
 import com.nxck.surmise.history.DangerButton
 import com.nxck.surmise.core.gen.Note
 import com.nxck.surmise.core.gen.RankView
@@ -64,11 +67,10 @@ import com.nxck.surmise.refusalText
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 
 /** What the rooms screens show besides the room: the last refusal and note. */
+@Immutable
 data class RoomLines(val error: Throwable? = null, val note: Note? = null)
 
 /** Asks before a room is left: leaving gives up the seat, and there is no way back to it. */
@@ -99,11 +101,12 @@ private fun Lines(lines: RoomLines) {
     val context = LocalContext.current
     val tokens = SurmiseTheme.tokens
     val text = lines.error?.let { refusalText(context, it) } ?: lines.note?.let { noteText(context, it.code) } ?: return
-    val good = lines.error == null && lines.note?.code in setOf("updated", "round_running")
+    val good = lines.error == null && (lines.note?.code == "updated" || lines.note?.code == "round_running")
     SurmiseText(text, SurmiseTheme.type.body, if (good) tokens.inkDim else tokens.danger, Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
 }
 
 /** What a room's actions do, from the lobby to the results. */
+@Immutable
 data class RoomActions(
     val onReady: (Boolean) -> Unit = {},
     val onStart: () -> Unit = {},
@@ -398,9 +401,9 @@ private fun RankRow(place: Int, k: RankView, length: Int) {
 // Formats sit outside the composables, which may not read the locale as state.
 
 private fun timeText(ms: Long): String =
-    DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault())
+    localizedTimeFormatter()
         .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())).lowercase(Locale.getDefault())
 
 private fun dayText(ms: Long): String =
-    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+    dateFormatter("MMM d")
         .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())).lowercase(Locale.getDefault())

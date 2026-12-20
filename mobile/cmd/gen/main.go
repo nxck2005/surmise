@@ -308,6 +308,26 @@ fun <T> decodeEnvelope(text: String, serializer: KSerializer<T>?): T {
 }
 
 /**
+ * [decodeEnvelope] for a successful call. The engine writes the success shape
+ * compactly, "{"ok":value}", so the value is decoded straight from its slice:
+ * building a JsonElement tree first parsed every byte twice, which the history
+ * list (the largest answer) paid for on the main thread. An error, or any
+ * envelope that is not exactly that shape, takes the general reader.
+ */
+@Suppress("UNCHECKED_CAST")
+private fun <T> decodeOK(text: String, serializer: KSerializer<T>?): T {
+    if (text.startsWith(OK_PREFIX) && text.endsWith("}")) {
+        // A method with no answer still cannot fail silently: an err
+        // envelope does not take this path, and decodeEnvelope raises it.
+        if (serializer == null) return Unit as T
+        return coreJson.decodeFromString(serializer, text.substring(OK_PREFIX.length, text.length - 1))
+    }
+    return decodeEnvelope(text, serializer)
+}
+
+private const val OK_PREFIX = "{\"ok\":"
+
+/**
  * The engine's methods, typed. raw is Engine.call: a method name and a JSON
  * request in, a JSON envelope out. Every call throws CoreException for an
  * {"err": …} answer.
@@ -316,5 +336,5 @@ class CoreClient(private val raw: suspend (method: String, json: String) -> Stri
     private val json = coreJson
 
     private suspend fun <T> call(method: String, body: String, serializer: KSerializer<T>?): T =
-        decodeEnvelope(raw(method, body), serializer)
+        decodeOK(raw(method, body), serializer)
 `
