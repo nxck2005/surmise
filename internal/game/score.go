@@ -61,7 +61,7 @@ func marksMatch(guess, answer string, have []Mark) bool {
 		}
 		idx := guess[i] - 'a'
 		want := Absent
-		if idx >= 0 && idx < 26 && remaining[idx] > 0 {
+		if idx < 26 && remaining[idx] > 0 {
 			want = Present
 			remaining[idx]--
 		}

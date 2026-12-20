@@ -5,7 +5,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strconv"
 )
 
@@ -65,10 +64,4 @@ func (localSource) Seed(_ context.Context, d Day, length int) (Seed, error) {
 	var s Seed
 	copy(s[:], mac.Sum(nil))
 	return s, nil
-}
-
-// label is the message both the local source and any future one derive from:
-// the versioned scheme, the date, and the mode.
-func label(d Day, length int) string {
-	return fmt.Sprintf("%s|%s|%d", seedVersion, d, length)
 }
