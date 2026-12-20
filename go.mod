@@ -1,6 +1,6 @@
 module github.com/nxck2005/surmise
 
-go 1.26.11
+go 1.26.12
 
 require (
 	charm.land/bubbletea/v2 v2.0.8
