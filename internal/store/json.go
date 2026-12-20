@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nxck2005/surmise/internal/brand"
@@ -131,11 +133,15 @@ func (s *JSON) load(id string) (*game.Game, error) {
 // that came from a file name this package wrote and the filter just accepted.
 func (s *JSON) loadFile(path, id string, listedRegular bool) (*game.Game, error) {
 	var (
-		b   []byte
-		err error
+		b       []byte
+		release func()
+		err     error
 	)
 	if listedRegular {
-		b, err = readLimitedRegular(path)
+		b, release, err = readRegularRecord(path)
+		if release != nil {
+			defer release()
+		}
 	} else {
 		b, err = readLimited(path)
 	}
@@ -146,6 +152,68 @@ func (s *JSON) loadFile(path, id string, listedRegular bool) (*game.Game, error)
 		return nil, fmt.Errorf("store: read puzzle %s: %w", id, err)
 	}
 	return decodeGame(id, b)
+}
+
+var recordBufPool = sync.Pool{New: func() any {
+	b := make([]byte, 0, 2048)
+	return &b
+}}
+
+func readRegularRecord(path string) ([]byte, func(), error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if size := info.Size(); size > MaxRecordBytes {
+		return nil, nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), MaxRecordBytes)
+	}
+	bp := recordBufPool.Get().(*[]byte)
+	buf := *bp
+	buf = buf[:0]
+	if cap(buf) < 512 {
+		buf = make([]byte, 0, 2048)
+	}
+	for {
+		if len(buf) == cap(buf) {
+			next := max(cap(buf)*2, 512)
+			if next > MaxRecordBytes+1 {
+				next = MaxRecordBytes + 1
+			}
+			nb := make([]byte, len(buf), next)
+			copy(nb, buf)
+			buf = nb
+			*bp = buf
+		}
+		n, rerr := f.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if len(buf) > MaxRecordBytes {
+			*bp = buf[:0]
+			recordBufPool.Put(bp)
+			return nil, nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), MaxRecordBytes)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			*bp = buf[:0]
+			recordBufPool.Put(bp)
+			return nil, nil, rerr
+		}
+	}
+	*bp = buf
+	return buf, func() {
+		*bp = buf[:0]
+		recordBufPool.Put(bp)
+	}, nil
 }
 
 // readLimited reads a file that is supposed to hold one record, refusing
@@ -306,6 +374,25 @@ func (s *JSON) IDs() ([]string, error) {
 	return ids, nil
 }
 
+// Exists reports whether id names a puzzle record on disk, matching
+// HasID(IDs(), id) without listing the directory. Lstat, not Stat: IDs decides
+// by the directory entry's own type, so a symlink (even a dangling one) is a
+// record name there and a directory is not — Stat would follow the link and
+// disagree.
+func (s *JSON) Exists(id string) (bool, error) {
+	if !game.ValidID(id) {
+		return false, nil
+	}
+	info, err := os.Lstat(filepath.Join(s.dir, puzzleDir, id+".json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: look up puzzle %s: %w", id, err)
+	}
+	return !info.IsDir(), nil
+}
+
 // All returns every readable record, tombstones included — stats need them to
 // see where a deleted puzzle broke a streak, and they are the one caller that
 // does. Unreadable files are skipped rather than failing the whole call, so one
@@ -316,17 +403,58 @@ func (s *JSON) All() ([]*game.Game, error) {
 		return nil, err
 	}
 
-	games := make([]*game.Game, 0, len(entries))
+	type rec struct {
+		path, id string
+		regular  bool
+	}
+	recs := make([]rec, 0, len(entries))
 	for _, e := range entries {
 		id, ok := puzzleIDFromName(e)
 		if !ok {
 			continue
 		}
-		g, err := s.loadFile(filepath.Join(s.dir, puzzleDir, id+".json"), id, e.Type().IsRegular())
-		if err != nil {
-			continue
+		recs = append(recs, rec{
+			path:    filepath.Join(s.dir, puzzleDir, id+".json"),
+			id:      id,
+			regular: e.Type().IsRegular(),
+		})
+	}
+	games := make([]*game.Game, 0, len(recs))
+	if len(recs) < 64 || runtime.GOMAXPROCS(0) <= 1 {
+		for _, r := range recs {
+			g, err := s.loadFile(r.path, r.id, r.regular)
+			if err != nil {
+				continue
+			}
+			games = append(games, g)
 		}
-		games = append(games, g)
+		return games, nil
+	}
+	results := make([]*game.Game, len(recs))
+	workers := min(runtime.GOMAXPROCS(0), len(recs), 8)
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(recs) {
+					return
+				}
+				r := recs[i]
+				if g, err := s.loadFile(r.path, r.id, r.regular); err == nil {
+					results[i] = g
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for _, g := range results {
+		if g != nil {
+			games = append(games, g)
+		}
 	}
 	return games, nil
 }
@@ -361,7 +489,12 @@ func writeFileAtomic(path string, b []byte) error {
 		return fmt.Errorf("store: create temp in %s: %w", dir, err)
 	}
 	tmp := f.Name()
-	defer os.Remove(tmp) // no-op once the rename succeeds
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.Remove(tmp)
+		}
+	}()
 
 	if _, err := f.Write(b); err != nil {
 		f.Close()
@@ -373,5 +506,6 @@ func writeFileAtomic(path string, b []byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("store: rename into %s: %w", path, err)
 	}
+	cleanup = false
 	return nil
 }

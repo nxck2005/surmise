@@ -101,9 +101,28 @@ func TestParseDayMatchesTimeParse(t *testing.T) {
 		"2026/01/01", " 2026-01-01", "2026-01-01 ", "+2026-01-01",
 		"2026-00-01", "2026-13-01", "2026-01-00", "2026-01-32",
 		"2026-04-31", "2026-06-31", "2026-09-31", "2026-11-31",
+		"2023-02-29", "2023-02-30", "2024-02-30", "2100-02-29",
 		"", "-", "2026--1-01", "2026-01--1",
 	} {
 		try(s)
+	}
+}
+
+// Impossible calendar dates must be refused rather than normalised into the
+// next day by the hand-written parser.
+func TestParseDayRejectsImpossibleDates(t *testing.T) {
+	for _, s := range []string{
+		"2023-02-29", "2023-02-30", "2024-02-30", "2024-04-31",
+		"1900-02-29", "2100-02-29", "2026-04-31", "2026-06-31",
+		"2026-09-31", "2026-11-31", "2026-00-10", "2026-13-10",
+		"2026-01-00", "2026-01-32",
+	} {
+		if d, err := ParseDay(s); err == nil {
+			t.Errorf("ParseDay(%q) = %s, want error", s, d)
+		}
+	}
+	if d, err := ParseDay("2024-02-29"); err != nil || d.String() != "2024-02-29" {
+		t.Errorf("ParseDay(2024-02-29) = %s, %v; want the leap day", d, err)
 	}
 }
 

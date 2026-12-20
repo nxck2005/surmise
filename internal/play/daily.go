@@ -39,13 +39,9 @@ func (a *App) OpenDaily(ctx context.Context, day daily.Day, length int) (*Board,
 }
 
 // exists reports whether a record with this id is in the store, tombstones
-// included. An id-only read: it decodes nothing.
+// included. An identity-only lookup that does not list the whole history.
 func (a *App) exists(id string) (bool, error) {
-	ids, err := a.store.IDs()
-	if err != nil {
-		return false, err
-	}
-	return store.HasID(ids, id), nil
+	return store.RecordExists(a.store, id)
 }
 
 // The states a day's board can be in, as DailyRow.State names them.
@@ -98,24 +94,25 @@ type Trio struct {
 	Complete  bool  `json:"complete"`
 }
 
-// DailyView reads what has been played of a day. It asks for ids first and
-// loads only the day's own records, so opening the screen costs three reads
-// whatever the history holds. An id that is present but reports not found is
-// a tombstone: spent. Any other read failure is returned.
+// DailyView reads what has been played of a day. It asks about the day's
+// three ids and loads only the day's own records, so opening the screen costs
+// three lookups and at most three reads whatever the history holds. An id that
+// is present but reports not found is a tombstone: spent. Any other read
+// failure is returned.
 func (a *App) DailyView(day daily.Day) (DailyView, error) {
 	v := DailyView{
 		Day:        day.String(),
 		ResetsAtMS: day.ResetsAt().UnixMilli(),
 		Rows:       make([]DailyRow, 0, len(words.Lengths)),
 	}
-	ids, err := a.store.IDs()
-	if err != nil {
-		return v, err
-	}
 	for _, n := range words.Lengths {
 		id := daily.ID(day, n)
 		row := DailyRow{Length: n, ID: id, Code: game.Code(id), State: DailyNew, MaxAttempts: n + 1, Marks: [][]string{}}
-		if store.HasID(ids, id) {
+		have, err := store.RecordExists(a.store, id)
+		if err != nil {
+			return v, err
+		}
+		if have {
 			g, err := a.store.Load(id)
 			switch {
 			case err == nil && g.Deleted:

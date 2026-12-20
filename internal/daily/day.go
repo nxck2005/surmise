@@ -105,6 +105,23 @@ func (d Day) String() string {
 	return d.startsAt().Format(dayLayout)
 }
 
+// appendDay writes d in dayLayout's form without time.Format: the id and seed
+// derivations need it as a short byte slice thousands of times, and Format
+// allocates for a string that is copied straight into a hash. Dates outside
+// the four-digit years ParseDay accepts still go through Format so their
+// spelling stays identical.
+func appendDay(b []byte, d Day) []byte {
+	if d.year < 0 || d.year > 9999 {
+		return append(b, d.String()...)
+	}
+	return append(b,
+		byte('0'+d.year/1000), byte('0'+d.year/100%10),
+		byte('0'+d.year/10%10), byte('0'+d.year%10), '-',
+		byte('0'+int(d.month)/10), byte('0'+int(d.month)%10), '-',
+		byte('0'+d.day/10), byte('0'+d.day%10),
+	)
+}
+
 // IsZero reports whether d is the zero Day, which no real date is.
 func (d Day) IsZero() bool { return d == Day{} }
 

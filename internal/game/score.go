@@ -24,6 +24,54 @@ func (m Mark) String() string {
 	}
 }
 
+// marksMatch reports whether have is exactly the marks Score would give guess
+// against answer, without allocating a scratch slice. Validate runs this once
+// per stored guess on every record decode and every save, and calling Score
+// there allocated a []Mark per guess for a comparison that can be streamed.
+func marksMatch(guess, answer string, have []Mark) bool {
+	if len(guess) != len(answer) || len(have) != len(guess) {
+		return false
+	}
+	var remaining [26]int
+	for i := 0; i < len(answer); i++ {
+		if idx := answer[i] - 'a'; idx < 26 {
+			remaining[idx]++
+		}
+	}
+	// Pass 1 is folded into an existence check: an exact match must be marked
+	// Correct and consumes one answer letter; a non-match must not claim
+	// Correct and consumes nothing. If the marks disagree the answer is no.
+	for i := 0; i < len(guess); i++ {
+		if guess[i] == answer[i] {
+			if have[i] != Correct {
+				return false
+			}
+			if idx := guess[i] - 'a'; idx < 26 {
+				remaining[idx]--
+			}
+		} else if have[i] == Correct {
+			return false
+		}
+	}
+	// Pass 2: the remaining marks are Present while the letter is still in
+	// stock, Absent once it is not.
+	for i := 0; i < len(guess); i++ {
+		if guess[i] == answer[i] {
+			continue
+		}
+		idx := guess[i] - 'a'
+		want := Absent
+		if idx >= 0 && idx < 26 && remaining[idx] > 0 {
+			want = Present
+			remaining[idx]--
+		}
+		if have[i] != want {
+			return false
+		}
+	}
+	return true
+}
+
 // Score compares a guess against the answer, returning one Mark per letter.
 // Both must be the same length and already normalized.
 //

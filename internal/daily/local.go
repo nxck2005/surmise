@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // ErrUnavailable means a day's seed could not be obtained: offline, or a day
@@ -53,7 +54,13 @@ type localSource struct{}
 
 func (localSource) Seed(_ context.Context, d Day, length int) (Seed, error) {
 	mac := hmac.New(sha256.New, pepper)
-	fmt.Fprint(mac, label(d, length))
+	var msg [48]byte
+	b := append(msg[:0], seedVersion...)
+	b = append(b, '|')
+	b = appendDay(b, d)
+	b = append(b, '|')
+	b = strconv.AppendInt(b, int64(length), 10)
+	_, _ = mac.Write(b)
 
 	var s Seed
 	copy(s[:], mac.Sum(nil))

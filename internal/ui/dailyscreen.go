@@ -70,12 +70,13 @@ func (row dailyRow) done() bool { return !row.spent && row.status.Done() }
 
 // reload reads what has been played of a day.
 //
-// It asks for ids first and then loads only the day's own three records: a
-// deleted daily has to be visible here (Load reports a tombstone as
-// ErrNotFound, which alone would make a spent day look untouched), but reading
-// the player's whole history to find three files is what made opening this
-// screen O(history) on both platforms. An id that is present but will not load
-// is reported rather than shown as a day never started.
+// It asks the store about the day's three ids and then loads only the day's
+// own records: a deleted daily has to be visible here (Load reports a
+// tombstone as ErrNotFound, which alone would make a spent day look
+// untouched), but reading the player's whole history to find three files is
+// what made opening this screen O(history) on both platforms. An id that is
+// present but will not load is reported rather than shown as a day never
+// started.
 func (m *dailyScreen) reload(s store.Store, d daily.Day) {
 	m.day = d
 	m.err = nil
@@ -83,17 +84,17 @@ func (m *dailyScreen) reload(s store.Store, d daily.Day) {
 	m.counts = nil
 	m.rows = make([]dailyRow, 0, len(words.Lengths))
 
-	ids, err := s.IDs()
-	if err != nil {
-		m.err = err
-	}
 	for _, n := range words.Lengths {
 		id := daily.ID(d, n)
 		row := dailyRow{length: n, id: id, code: game.Code(id)}
-		// IDs comes back ascending, so each of the day's three is a binary
-		// search: this used to build a set of every record on disk to ask
-		// about three of them.
-		if store.HasID(ids, row.id) {
+		// One record lookup per mode (one file stat natively, one localStorage
+		// get in the browser) rather than listing the whole history to ask
+		// about three ids.
+		have, err := store.RecordExists(s, row.id)
+		if err != nil {
+			m.err = err
+		}
+		if have {
 			g, err := s.Load(row.id)
 			switch {
 			case err == nil:

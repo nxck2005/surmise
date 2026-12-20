@@ -58,6 +58,17 @@ type Engine struct {
 	lib      *theme.Library
 	libDir   string
 	libStamp string
+
+	themeInfos   []ThemeInfo
+	themeInfoLib *theme.Library
+	themeInfoOK  bool
+	themeTokens  map[themeTokensKey]theme.AppTokens
+}
+
+type themeTokensKey struct {
+	lib   *theme.Library
+	name  string
+	tiles theme.TilePalette
 }
 
 // Config is what Open needs from the platform.

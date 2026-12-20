@@ -271,8 +271,12 @@ func (e *Engine) library() *theme.Library {
 // colours, which a phone has none of) and a file that failed to load. Showing
 // a pair as one theme is the app's job; this only reports the pair.
 func (e *Engine) themesList(Empty) (Themes, error) {
+	lib := e.library()
+	if e.themeInfoOK && e.themeInfoLib == lib {
+		return Themes{Items: e.themeInfos}, nil
+	}
 	var out Themes
-	for _, en := range e.library().Entries() {
+	for _, en := range lib.Entries() {
 		if en.Theme == nil || en.Theme.ANSIOnly() {
 			continue
 		}
@@ -285,6 +289,7 @@ func (e *Engine) themesList(Empty) (Themes, error) {
 			},
 		})
 	}
+	e.themeInfos, e.themeInfoLib, e.themeInfoOK = out.Items, lib, true
 	return out, nil
 }
 
@@ -304,11 +309,20 @@ func (e *Engine) themesTokens(r TokensRequest) (theme.AppTokens, error) {
 		return theme.AppTokens{}, invalid("tiles %q", r.Tiles)
 	}
 	lib := e.library()
+	key := themeTokensKey{lib: lib, name: r.Name, tiles: tiles}
+	if tok, ok := e.themeTokens[key]; ok {
+		return tok, nil
+	}
 	t, ok := lib.Get(r.Name)
 	if !ok || t.ANSIOnly() {
 		if t, ok = lib.Get(FallbackTheme); !ok {
 			t = theme.Default()
 		}
 	}
-	return theme.App(t, tiles), nil
+	tok := theme.App(t, tiles)
+	if e.themeTokens == nil {
+		e.themeTokens = map[themeTokensKey]theme.AppTokens{}
+	}
+	e.themeTokens[key] = tok
+	return tok, nil
 }

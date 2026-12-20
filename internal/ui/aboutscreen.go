@@ -130,9 +130,12 @@ func (a *aboutScreen) view(h *hitMap) string {
 	rows = affordableRows(rows, bodyBudget(a.height))
 
 	width := a.labelWidth
-	if width == 0 {
-		// The screen was opened without reload, and the fallback rows above
-		// have not been measured.
+	if width == 0 || len(rows) != len(a.rows) {
+		// The rows that survived shedding are what the gutter pads, and the
+		// cached width covers every row — including an optional one that was
+		// just dropped. Measure the shown rows instead (and the fallback rows
+		// above when the screen was opened without reload).
+		width = 0
 		for _, r := range rows {
 			if w := lipgloss.Width(r.label); w > width {
 				width = w

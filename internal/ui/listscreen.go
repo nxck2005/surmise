@@ -295,6 +295,26 @@ func (m *listScreen) refresh(s store.Store) {
 	m.clampOffset()
 }
 
+// removed drops one row after a successful delete, holding the filter, cursor
+// and offset exactly as refresh does. The row is already gone from the store;
+// re-reading the whole history to learn a single id vanished was an All and a
+// full decode of every remaining record on a disk or localStorage block, and
+// the shared history is invalidated instead so the next screen that needs the
+// real records reads them then.
+func (m *listScreen) removed(id string) {
+	kept := m.all[:0]
+	for _, s := range m.all {
+		if s.ID != id {
+			kept = append(kept, s)
+		}
+	}
+	m.all = kept
+	m.apply()
+	m.confirmDelete = false
+	m.cursor = min(max(m.cursor, 0), max(len(m.items)-1, 0))
+	m.clampOffset()
+}
+
 // selected returns the highlighted puzzle, if any.
 func (m *listScreen) selected() (store.Summary, bool) {
 	if m.cursor < 0 || m.cursor >= len(m.items) {

@@ -33,6 +33,8 @@ func TestJoinVerticalMatchesLipgloss(t *testing.T) {
 		{"café", "日本語", "x"},
 		{markerStart + "0" + markerEnd + "marked", "plain", "  indented"},
 		{"a\nb\nc", "d"},
+		{"a\tb", "c"},
+		{"a\r\nb", "c"},
 	}
 	for _, parts := range cases {
 		if got, want := joinVerticalCentre(parts...), lipgloss.JoinVertical(lipgloss.Center, parts...); got != want {
@@ -52,6 +54,28 @@ func TestCentreLineMatchesLipgloss(t *testing.T) {
 	for _, line := range lines {
 		w := lipgloss.Width(line)
 		for width := w; width <= w+7; width++ {
+			want := lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(line)
+			if got := centreLine(line, width); got != want {
+				t.Errorf("centreLine(%q, %d) = %q, want %q", line, width, got, want)
+			}
+		}
+	}
+}
+
+// A line or block that is not one plain line — a multiline string, a tab or a
+// CRLF — or that is wider than the requested width is handed back to lipgloss
+// rather than padded by the fast path, which cannot wrap it.
+func TestCentreLineFallsBackToLipglossAtItsEdges(t *testing.T) {
+	withTheme(t, theme.Default())
+	lines := []string{
+		"a line far longer than the narrow widths",
+		"one\ntwo",
+		"col1\tcol2",
+		"one\r\ntwo",
+		"日本語の行\nabc",
+	}
+	for _, line := range lines {
+		for _, width := range []int{0, 1, 2, 5, 10, 17} {
 			want := lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(line)
 			if got := centreLine(line, width); got != want {
 				t.Errorf("centreLine(%q, %d) = %q, want %q", line, width, got, want)
@@ -155,8 +179,10 @@ func TestFrameContentMatchesJoinThenWiden(t *testing.T) {
 		"one\n\ntwo",
 		"odd\nwidth",
 		st.accent.Render("styled body") + "\n" + st.muted.Render("second line"),
+		"col1\tcol2\nrow",
+		"one\r\ntwo",
 	}
-	helps := []string{"esc menu", "", "a longer help line"}
+	helps := []string{"esc menu", "", "a longer help line", "esc\tmenu", "a\r\nb"}
 	for _, body := range bodies {
 		for _, help := range helps {
 			joined := lipgloss.JoinVertical(lipgloss.Center, body, help)
@@ -195,6 +221,67 @@ func TestPlaceCentreKnownMatchesLipgloss(t *testing.T) {
 					t.Errorf("placeCentreKnown(%d,%d) for %q =\n%q\nwant\n%q", w, h, raw, got, want)
 				}
 			}
+		}
+	}
+}
+
+// The placement helper must hand tabs and CRLF to lipgloss, which owns how
+// they are widened and folded.
+func TestPlaceCentreKnownFallsBackForTabsAndCRLF(t *testing.T) {
+	withTheme(t, theme.Default())
+	for _, s := range []string{"a\tb", "ab\r\ncd"} {
+		bw, bh := lipgloss.Width(s), lipgloss.Height(s)
+		for _, w := range []int{bw, bw + 1, bw + 5} {
+			for _, h := range []int{bh, bh + 1, bh + 3} {
+				want := lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, s)
+				if got := placeCentreKnown(w, h, s, bw, bh); got != want {
+					t.Errorf("placeCentreKnown(%d,%d) for %q =\n%q\nwant\n%q", w, h, s, got, want)
+				}
+			}
+		}
+	}
+}
+
+// framePanel reports the size the caller must use to place the panel. Its
+// height includes both the vertical padding and the two border rows.
+func TestFramePanelReportsItsRenderedSize(t *testing.T) {
+	m := newModel(t)
+	panel, width, height := m.framePanel(nil)
+	if got := lipgloss.Width(panel); got != width {
+		t.Errorf("framePanel width = %d, panel is %d cells wide", width, got)
+	}
+	if got := lipgloss.Height(panel); got != height {
+		t.Errorf("framePanel height = %d, panel is %d lines tall", height, got)
+	}
+}
+
+// referenceStatRow is the pre-pass Width(statWidth) block implementation the
+// fast row must agree with, including the wrapping path for overlong content.
+func referenceStatRow(stats []stat) string {
+	blocks := make([]string, len(stats))
+	for i, s := range stats {
+		blocks[i] = lipgloss.NewStyle().Width(statWidth).Render(
+			lipgloss.JoinVertical(lipgloss.Left,
+				st.muted.Render(s.label),
+				st.statValue.Render(s.value),
+			),
+		)
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
+}
+
+func TestRenderStatRowMatchesLipgloss(t *testing.T) {
+	withTheme(t, theme.Default())
+	rows := [][]stat{
+		{{label: "played", value: "3"}, {label: "won", value: "2"}},
+		{{label: "a label longer than twenty columns", value: "1"}},
+		{{label: "short", value: "123456789012345678901234567890"}},
+		{{label: "played", value: "3"}, {label: "long value here", value: "1234567890123456789012345"}},
+	}
+	for _, stats := range rows {
+		want := referenceStatRow(stats)
+		if got := renderStatRow(stats); got != want {
+			t.Errorf("renderStatRow(%+v) =\n%q\nwant\n%q", stats, got, want)
 		}
 	}
 }

@@ -27,6 +27,9 @@ type Board struct {
 
 	// persisted is false for a fresh puzzle until its first guess.
 	persisted bool
+	// dirty records a change not yet saved; a clean reopened board can be
+	// left without rewriting the same record and bumping the store's writes.
+	dirty bool
 
 	// sessionStart is when the player last started typing on this board.
 	// Zero means no session is running: nothing typed yet, or the time is
@@ -138,6 +141,7 @@ func (b *Board) Submit() error {
 	}
 	b.persisted = true
 	err := saveFailed(b.app.store.Save(b.g))
+	b.dirty = err != nil
 	// The finishing guess is the one moment a daily's result is sent.
 	if b.g.Status.Done() {
 		b.app.postDaily(b.g)
@@ -166,16 +170,21 @@ func (b *Board) Leave() error {
 	if !b.sessionStart.IsZero() && !b.g.Status.Done() {
 		d := b.app.clock.Now().Sub(b.sessionStart)
 		if b.persisted {
+			b.dirty = true
 			b.bank(d)
 		} else {
 			b.app.bankPlaytime(d)
 		}
 	}
 	b.sessionStart = time.Time{}
-	if !b.persisted {
+	if !b.persisted || !b.dirty {
 		return nil
 	}
-	return saveFailed(b.app.store.Save(b.g))
+	err := saveFailed(b.app.store.Save(b.g))
+	if err == nil {
+		b.dirty = false
+	}
+	return err
 }
 
 // Elapsed is the play time including the session running now.

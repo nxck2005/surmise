@@ -59,7 +59,7 @@ func (e *Engine) Import(b []byte) []byte {
 		return reply(nil, &Error{Code: CodeBadBackup, Detail: err.Error()})
 	}
 	if len(res.SettingsFilled) > 0 || res.PlaytimeAdded > 0 {
-		if err := e.st.SaveSettings(res.Settings); err != nil {
+		if err := e.app.SaveSettings(res.Settings); err != nil {
 			return reply(nil, err)
 		}
 	}

@@ -348,6 +348,7 @@ func (m *Model) finishRoomRound() {
 		m.note = saveFailed(err)
 		return
 	}
+	m.taken.saved(m.store, g.ID)
 	// A round replayed after a reconnect saves again and lands on the same
 	// record; the playtime joins it once.
 	if !existed {
@@ -433,6 +434,7 @@ func (m *Model) settleRefresh(msg roomResultsMsg) tea.Cmd {
 		m.note = saveFailed(err)
 		return nil
 	}
+	m.taken.saved(m.store, g.ID)
 	m.roomResult = roomResultScreen{consent: m.consent(), r: buildRoomResult(&g), note: "updated"}
 	m.roomResult.resize(m.width, m.height)
 	m.screen = screenRoomResult

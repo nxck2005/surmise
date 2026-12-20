@@ -536,6 +536,38 @@ func TestBackupRoundTrip(t *testing.T) {
 	}
 }
 
+// Import must refresh the settings cache: calling settings.get before the
+// restore would otherwise leave the old preferences cached for the run.
+func TestImportRefreshesCachedSettings(t *testing.T) {
+	src, _ := newEngine(t)
+	call(t, src, "settings.update", `{"displayName":"nick"}`)
+	b, err := src.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst, _ := newEngine(t)
+	if _, code := call(t, dst, "settings.get", `{}`); code != "" {
+		t.Fatalf("settings.get before import: code %q", code)
+	}
+	var env struct {
+		OK ImportReport `json:"ok"`
+	}
+	if err := json.Unmarshal(dst.Import(b), &env); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.OK.SettingsFilled) == 0 {
+		t.Fatalf("import report = %+v, want filled settings", env.OK)
+	}
+	ok, code := call(t, dst, "settings.get", `{}`)
+	if code != "" {
+		t.Fatalf("settings.get after import: code %q", code)
+	}
+	if !strings.Contains(string(ok), `"displayName":"nick"`) {
+		t.Errorf("settings.get after import = %s, want the restored display name", ok)
+	}
+}
+
 func TestZone(t *testing.T) {
 	e, _ := newEngine(t)
 	if err := e.SetZone("Europe/Berlin"); err != nil {

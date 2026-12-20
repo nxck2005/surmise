@@ -87,6 +87,23 @@ func TestSplashSweepStartsAtTheFirstMeasuredFrame(t *testing.T) {
 	}
 }
 
+func TestDismissingSplashStopsItsSweep(t *testing.T) {
+	now := time.Now()
+	withClock(t, &now)
+	m := New(mustStore(t), nil, Options{Motion: motionPronouncedName})
+	m.Update(tea.WindowSizeMsg{Width: testWidth, Height: testHeight})
+	if _, ok := m.anim.shimmer(now); !ok {
+		t.Fatal("the splash sweep did not start")
+	}
+	send(t, m, "a")
+	if m.screen != screenGame {
+		t.Fatalf("screen after dismissal = %v, want game", m.screen)
+	}
+	if _, ok := m.anim.shimmer(now); ok {
+		t.Error("the splash sweep kept running behind the board")
+	}
+}
+
 func TestSplashDoesNotPaintBeforeTheTerminalSize(t *testing.T) {
 	m := splashModel(t, Options{Motion: motionOffName})
 	if got := m.View().Content; got != "" {

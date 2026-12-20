@@ -620,6 +620,105 @@ func TestKindLabels(t *testing.T) {
 	}
 }
 
+// A board whose record has not changed since it was opened does not rewrite
+// itself on Leave; typing and banking time makes it dirty again.
+func TestLeaveSkipsSavingAnUnchangedBoard(t *testing.T) {
+	js, err := store.NewJSON(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &fakeClock{t: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
+	g, err := game.NewFrom(fixedID, "crane", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.Save(g); err != nil {
+		t.Fatal(err)
+	}
+	cs := &countingStore{JSON: js}
+	a := New(cs, c)
+	b, err := a.Resume(fixedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if cs.saves != 0 {
+		t.Errorf("Leave on an unchanged board saved %d times, want 0", cs.saves)
+	}
+
+	b.Type('s')
+	c.advance(time.Second)
+	if err := b.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if cs.saves != 1 {
+		t.Errorf("Leave after typing saved %d times, want 1", cs.saves)
+	}
+	if err := b.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if cs.saves != 1 {
+		t.Errorf("a second clean Leave saved again (%d saves)", cs.saves)
+	}
+}
+
+// A failed save leaves the board dirty so the next Leave retries it.
+func TestFailedSubmitStaysDirtyForLeave(t *testing.T) {
+	js, err := store.NewJSON(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &fakeClock{t: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
+	cs := &countingStore{JSON: js, fail: true}
+	a := New(cs, c)
+	b := fixed(t, a)
+	typeWord(b, "about")
+	if err := b.Submit(); !errors.Is(err, ErrSaveFailed) {
+		t.Fatalf("Submit with a failing store = %v, want ErrSaveFailed", err)
+	}
+	if cs.saves != 1 {
+		t.Fatalf("Submit saved %d times, want 1 attempt", cs.saves)
+	}
+
+	cs.fail = false
+	if err := b.Leave(); err != nil {
+		t.Fatalf("Leave retry: %v", err)
+	}
+	if cs.saves != 2 {
+		t.Errorf("Leave retry saved %d times total, want 2", cs.saves)
+	}
+	got, err := js.Load(fixedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Guesses) != 1 || got.Guesses[0] != "about" {
+		t.Errorf("saved guesses = %v, want [about]", got.Guesses)
+	}
+	if err := b.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if cs.saves != 2 {
+		t.Errorf("a clean Leave after the retry saved again (%d saves)", cs.saves)
+	}
+}
+
+// countingStore wraps a JSON store to count saves and optionally fail them.
+type countingStore struct {
+	*store.JSON
+	saves int
+	fail  bool
+}
+
+func (s *countingStore) Save(g *game.Game) error {
+	s.saves++
+	if s.fail {
+		return errors.New("disk full")
+	}
+	return s.JSON.Save(g)
+}
+
 // The package is the front-end-free half of the app: nothing it imports,
 // however indirectly, may be Charm or the TUI.
 func TestImportsNoFrontEnd(t *testing.T) {

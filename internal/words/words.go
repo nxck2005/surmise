@@ -28,42 +28,64 @@ var Lengths = []int{4, 5, 6}
 const CurrentAnswerVersion = 1
 
 type lists struct {
-	answers []string            // sorted, for indexed random selection
-	guesses map[string]struct{} // membership only
+	length int
+
+	// A length's answers and guess set are read and indexed independently, the
+	// first time each is asked for. Reading every list for all three modes up
+	// front indexed 15,000 guesses and allocated about 2.4 MB before the first
+	// frame; a launch only draws an answer from one length and checks it.
+	answersOnce sync.Once
+	answers     []string // sorted, for indexed random selection
+	answersErr  error
+
+	guessesOnce sync.Once
+	guesses     map[string]struct{} // membership only
+	guessesErr  error
 }
 
-var (
-	once    sync.Once
-	byLen   map[int]*lists
-	loadErr error
-)
+var byLen = map[int]*lists{
+	4: {length: 4},
+	5: {length: 5},
+	6: {length: 6},
+}
 
-// load parses the embedded lists on first use. A failure here means the binary
-// was built with corrupt data, so callers surface it rather than retrying.
-func load() {
-	byLen = make(map[int]*lists, len(Lengths))
-	for _, n := range Lengths {
-		answers, err := readList(fmt.Sprintf("data/answers%d.txt", n))
+// loadAnswers parses only this length's answer list, once.
+func (l *lists) loadAnswers() ([]string, error) {
+	l.answersOnce.Do(func() {
+		answers, err := readList(fmt.Sprintf("data/answers%d.txt", l.length))
 		if err != nil {
-			loadErr = err
+			l.answersErr = err
 			return
 		}
-		guessList, err := readList(fmt.Sprintf("data/guesses%d.txt", n))
-		if err != nil {
-			loadErr = err
+		if len(answers) == 0 {
+			l.answersErr = fmt.Errorf("words: empty list for length %d", l.length)
 			return
 		}
-		if len(answers) == 0 || len(guessList) == 0 {
-			loadErr = fmt.Errorf("words: empty list for length %d", n)
-			return
-		}
+		l.answers = answers
+	})
+	return l.answers, l.answersErr
+}
 
+// loadGuesses parses only this length's guess list and builds its lookup set,
+// once.
+func (l *lists) loadGuesses() (map[string]struct{}, error) {
+	l.guessesOnce.Do(func() {
+		guessList, err := readList(fmt.Sprintf("data/guesses%d.txt", l.length))
+		if err != nil {
+			l.guessesErr = err
+			return
+		}
+		if len(guessList) == 0 {
+			l.guessesErr = fmt.Errorf("words: empty list for length %d", l.length)
+			return
+		}
 		guesses := make(map[string]struct{}, len(guessList))
 		for _, w := range guessList {
 			guesses[w] = struct{}{}
 		}
-		byLen[n] = &lists{answers: answers, guesses: guesses}
-	}
+		l.guesses = guesses
+	})
+	return l.guesses, l.guessesErr
 }
 
 func readList(name string) ([]string, error) {
@@ -74,14 +96,27 @@ func readList(name string) ([]string, error) {
 	return strings.Fields(string(b)), nil
 }
 
-func get(n int) (*lists, error) {
-	once.Do(load)
-	if loadErr != nil {
-		return nil, loadErr
-	}
+func forLength(n int) (*lists, error) {
 	l, ok := byLen[n]
 	if !ok {
 		return nil, fmt.Errorf("words: unsupported length %d", n)
+	}
+	return l, nil
+}
+
+// get returns a length's lists with both halves loaded. The public API loads
+// each half on its own (see loadAnswers/loadGuesses); the tests use this to
+// compare the two lists directly.
+func get(n int) (*lists, error) {
+	l, err := forLength(n)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := l.loadAnswers(); err != nil {
+		return nil, err
+	}
+	if _, err := l.loadGuesses(); err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -98,11 +133,15 @@ func SupportedLength(n int) bool {
 
 // Random returns a random answer of the given length.
 func Random(n int) (string, error) {
-	l, err := get(n)
+	l, err := forLength(n)
 	if err != nil {
 		return "", err
 	}
-	return l.answers[rand.IntN(len(l.answers))], nil
+	answers, err := l.loadAnswers()
+	if err != nil {
+		return "", err
+	}
+	return answers[rand.IntN(len(answers))], nil
 }
 
 // AnswerCount is the size of the answer pool for a length. With AnswerAt it is
@@ -119,11 +158,15 @@ func AnswerCountAt(version, n int) (int, error) {
 	if version != 1 {
 		return 0, fmt.Errorf("words: unsupported answer version %d", version)
 	}
-	l, err := get(n)
+	l, err := forLength(n)
 	if err != nil {
 		return 0, err
 	}
-	return len(l.answers), nil
+	answers, err := l.loadAnswers()
+	if err != nil {
+		return 0, err
+	}
+	return len(answers), nil
 }
 
 // AnswerAt returns the i'th answer of the given length. The lists are sorted and
@@ -141,24 +184,32 @@ func AnswerAtVersion(version, n, i int) (string, error) {
 	if version != 1 {
 		return "", fmt.Errorf("words: unsupported answer version %d", version)
 	}
-	l, err := get(n)
+	l, err := forLength(n)
 	if err != nil {
 		return "", err
 	}
-	if i < 0 || i >= len(l.answers) {
+	answers, err := l.loadAnswers()
+	if err != nil {
+		return "", err
+	}
+	if i < 0 || i >= len(answers) {
 		return "", fmt.Errorf("words: answer index %d out of range for length %d", i, n)
 	}
-	return l.answers[i], nil
+	return answers[i], nil
 }
 
 // IsValidGuess reports whether word is accepted as a guess. Input is
 // normalized, so callers may pass any casing or surrounding space.
 func IsValidGuess(n int, word string) bool {
-	l, err := get(n)
+	l, err := forLength(n)
 	if err != nil {
 		return false
 	}
-	_, ok := l.guesses[Normalize(word)]
+	guesses, err := l.loadGuesses()
+	if err != nil {
+		return false
+	}
+	_, ok := guesses[Normalize(word)]
 	return ok
 }
 
@@ -170,9 +221,17 @@ func Normalize(word string) string {
 // Counts returns the number of answers and guesses for a length, for stats and
 // diagnostics.
 func Counts(n int) (answers, guesses int, err error) {
-	l, err := get(n)
+	l, err := forLength(n)
 	if err != nil {
 		return 0, 0, err
 	}
-	return len(l.answers), len(l.guesses), nil
+	a, err := l.loadAnswers()
+	if err != nil {
+		return 0, 0, err
+	}
+	g, err := l.loadGuesses()
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(a), len(g), nil
 }

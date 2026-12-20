@@ -34,7 +34,11 @@ func register[Req, Resp any](name string, fn func(*Engine, Req) (Resp, error)) {
 		Resp: reflect.TypeFor[Resp](),
 		call: func(e *Engine, raw []byte) (any, error) {
 			var req Req
-			if len(bytes.TrimSpace(raw)) > 0 {
+			// Every generated no-argument call sends "{}". That is always the
+			// zero value of a plain request struct, so skip the decoder (and
+			// its reflection) for it; anything else still takes the strict
+			// path so unknown fields and malformed JSON are refused.
+			if !(len(raw) == 2 && raw[0] == '{' && raw[1] == '}') && len(bytes.TrimSpace(raw)) > 0 {
 				dec := json.NewDecoder(bytes.NewReader(raw))
 				dec.DisallowUnknownFields()
 				if err := dec.Decode(&req); err != nil {

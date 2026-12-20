@@ -7,11 +7,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/nxck2005/surmise/internal/words"
@@ -313,8 +311,23 @@ func newID() (string, error) {
 func FormatID(b [16]byte, version byte) string {
 	b[6] = b[6]&0x0f | version<<4
 	b[8] = b[8]&0x3f | 0x80 // variant 10
-	h := hex.EncodeToString(b[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+	// Written straight into the final 36 bytes: hex.EncodeToString plus a
+	// nine-part concatenation allocated an intermediate buffer and copies, and
+	// daily and challenge id derivation call this on every validation/read.
+	const digits = "0123456789abcdef"
+	var out [36]byte
+	j := 0
+	for i := 0; i < 16; i++ {
+		switch i {
+		case 4, 6, 8, 10:
+			out[j] = '-'
+			j++
+		}
+		out[j] = digits[b[i]>>4]
+		out[j+1] = digits[b[i]&0x0f]
+		j += 2
+	}
+	return string(out[:])
 }
 
 // ValidID reports whether an id may be persisted as a puzzle's identity: the
@@ -385,8 +398,7 @@ const codeSpace = 1_000_000
 // It accepts any id, including the 16-hex ids written before puzzles carried
 // UUIDs, so old saves need no migration.
 func Code(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	n := binary.BigEndian.Uint64(sum[:8]) % codeSpace
+	n := CodeNumber(id)
 	// Six digits, zero padded, without fmt: the row of a list or a daily's
 	// three modes asks for this on every frame, and %06d allocates and
 	// reflects its way to the same six characters.
@@ -396,6 +408,15 @@ func Code(id string) string {
 		n /= 10
 	}
 	return string(b[:])
+}
+
+// CodeNumber is the numeric value behind Code. Callers that only ask whether
+// two ids share a code — the random puzzle's collision check over every saved
+// id — can keep or sort numbers instead of allocating a six-byte string and
+// hashing strings in a map for every record.
+func CodeNumber(id string) uint32 {
+	sum := sha256.Sum256([]byte(id))
+	return uint32(binary.BigEndian.Uint64(sum[:8]) % codeSpace)
 }
 
 // Guess plays a word. It returns ErrNotAWord or ErrWrongLength for input the
@@ -511,8 +532,7 @@ func (g *Game) FillLetterStates(dst map[byte]Mark) {
 // and discover the problem only at Save. The message quotes the id rather than
 // splicing it in raw: a hand-edited or imported id may contain control
 // characters, and errors are rendered on the error line. %q escapes them.
-func (g *Game) Validate() error {
-	// ElapsedMS is multiplied by time.Millisecond, so even a tombstone must
+func (g *Game) Validate() error { // ElapsedMS is multiplied by time.Millisecond, so even a tombstone must
 	// stay inside the duration range. The marker normally discards this field,
 	// but a record arriving from an archive still passes through here first.
 	if g.ElapsedMS < 0 || g.ElapsedMS > MaxElapsedMS {
@@ -592,7 +612,7 @@ func (g *Game) Validate() error {
 		}
 		// The marks are what Score says, so the board can never show colours
 		// the answer does not give.
-		if !slices.Equal(g.Marks[i], Score(guess, g.Answer)) {
+		if !marksMatch(guess, g.Answer, g.Marks[i]) {
 			return fmt.Errorf("game: guess %d marks do not match the answer", i)
 		}
 		// The answer ends a puzzle, so it can only be the last guess.

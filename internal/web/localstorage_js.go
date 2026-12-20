@@ -3,6 +3,7 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"syscall/js"
@@ -113,12 +114,29 @@ func (l localStorage) Delete(key string) (err error) {
 	return nil
 }
 
+// isStorage reports whether v is a browser Storage object rather than a
+// look-alike (the Node smoke test's file-backed stub is a plain object). Real
+// Storage exposes its keys to Object.keys; the stub would answer with its own
+// fields instead, so the fast path is only taken for the real thing.
+func isStorage(v js.Value) bool {
+	return js.Global().Get("Object").Get("prototype").Get("toString").
+		Call("call", v).String() == "[object Storage]"
+}
+
 func (l localStorage) Keys() (keys []string) {
 	defer func() {
 		if recover() != nil {
 			keys = nil
 		}
 	}()
+	// A real Storage can hand back every key in one crossing; the per-key
+	// adapter below crosses JS->Go once per stored puzzle, which is what made
+	// IDs and All O(history) in bridge calls rather than bytes.
+	if isStorage(l.v) {
+		if keys, ok := keysFast(l.v); ok {
+			return keys
+		}
+	}
 	n := l.v.Get("length").Int()
 	keys = make([]string, 0, n)
 	for i := range n {
@@ -128,4 +146,14 @@ func (l localStorage) Keys() (keys []string) {
 		}
 	}
 	return keys
+}
+
+func keysFast(v js.Value) (keys []string, ok bool) {
+	arr := js.Global().Get("Object").Call("keys", v)
+	joined := js.Global().Get("JSON").Call("stringify", arr).String()
+	keys = make([]string, 0)
+	if err := json.Unmarshal([]byte(joined), &keys); err != nil {
+		return nil, false
+	}
+	return keys, true
 }
