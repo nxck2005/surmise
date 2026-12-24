@@ -64,6 +64,18 @@ When it is on, an old version either works online, or it hides its online
 features and tells you to update. It never stops working offline. The server
 does that with one message that every version since v0.9.0 understands.
 
+## v0.12.5 → v0.12.6: less work everywhere
+
+The game does less work when it starts, when it reads a long history, and while
+a screen just sits there. The Android app redraws less too, and saving or
+restoring a backup no longer holds up its screen. It is built with Go 1.26.12,
+which fixes three security bugs in Go.
+
+One small change in the terminal and the web version: if you have two copies of
+the game open on the same files, or two browser tabs, turning the network off
+in one no longer turns it off in the other right away. Turn it off in both, or
+restart the other one.
+
 ## v0.12.4 → v0.12.5: faster screens
 
 The terminal and the web version draw each screen in about a third of the time
