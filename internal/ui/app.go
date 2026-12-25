@@ -1229,10 +1229,11 @@ func (m *Model) animCmd() tea.Cmd {
 }
 
 // tickChangesFrame reports whether the one-second clock can change what the
-// current screen draws: a running board clock, a sprint or room countdown, or
-// a transient board message that is still showing or has just expired. When it
-// returns false the tick still runs (it expires the sprint, asks for the day's
-// count and kicks the renderer), but the frame is reused rather than rebuilt.
+// current screen draws: a running board clock, a sprint, room or daily
+// countdown, or a transient board message that is still showing or has just
+// expired. When it returns false the tick still runs (it expires the sprint,
+// asks for the day's count and kicks the renderer), but the frame is reused
+// rather than rebuilt.
 //
 // Clearing an expired message here is deliberate: the game screen never clears
 // it on a timer of its own, so this tick is the one that stops drawing it, and
@@ -1260,6 +1261,10 @@ func (m *Model) tickChangesFrame(now time.Time) bool {
 	case screenRoom:
 		// A live room shows a countdown; an any-time room's day count can turn
 		// over at a day boundary. It is not an idle screen, so leave it alone.
+		return true
+	case screenDaily:
+		// The heading counts down to the reset, and drops the countdown once
+		// the day has turned over.
 		return true
 	}
 	return false

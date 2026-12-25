@@ -341,6 +341,22 @@ func TestIdleTickReusesTheFrame(t *testing.T) {
 	}
 }
 
+// The daily screen counts down to the reset, so its ticks must keep composing:
+// reusing the frame would leave the time left standing until a key is pressed.
+func TestDailyTickKeepsTheCountdownMoving(t *testing.T) {
+	m := newModel(t)
+	m.openDailyScreen()
+	draw(t, m)
+	if !strings.Contains(sgr.ReplaceAllString(m.lastView.Content, ""), "resets in") {
+		t.Fatal("the daily screen is not showing its countdown")
+	}
+
+	m.Update(tickMsg(time.Now()))
+	if m.reuse {
+		t.Error("a tick on the daily screen asked for the previous frame")
+	}
+}
+
 // The tick is still what removes an expired board message, so that one change
 // must compose the frame that drops it.
 func TestExpiredMessageClearsOnTickAndComposes(t *testing.T) {
